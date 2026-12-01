@@ -7,6 +7,7 @@ import { isUuid } from "@/lib/services/check-in";
 
 type Snapshot = RehearsalParticipantState & { onChurchNetwork: boolean };
 type Scoped<T> = { owner: string; value: T };
+type PendingItem = { owner: string; rehearsalId: string; itemId: string; completed: boolean };
 
 function parseState(value: unknown): Snapshot | null {
   if (!value || typeof value !== "object") throw new Error("演練資料無效。");
@@ -30,6 +31,7 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
   const [snapshot, setSnapshot] = useState<Scoped<Snapshot | null> | null>(null);
   const [choice, setChoice] = useState<Scoped<string | null> | null>(null);
   const [pending, setPending] = useState(false);
+  const [pendingItem, setPendingItem] = useState<PendingItem | null>(null);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const generation = useRef(0);
@@ -42,6 +44,10 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
   const selectedId = eligible && choice?.owner === userId && choice.value !== "formal" ? choice.value : null;
   const inMode = Boolean(selectedId);
   const current = data && data.rehearsal?.id === selectedId && !data.formalCheckIn ? data : null;
+  // The immediate visual response is scoped to one pending write. The
+  // authoritative snapshot remains unchanged for authorization and voice.
+  const optimisticItem = pendingItem?.owner === userId && pendingItem.rehearsalId === current?.rehearsal?.id && pending
+    ? pendingItem : null;
 
   const refresh = useCallback(async (afterWrite = false): Promise<Snapshot | null> => {
     if (!eligible || !token || (writeRequest.current && !afterWrite)) return null;
@@ -153,6 +159,9 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
     getRequest.current = null;
     setChecking(false);
     setPending(true);
+    if (action.action === "set-item") {
+      setPendingItem({ owner: userId, rehearsalId: action.rehearsalId, itemId: action.itemId, completed: action.completed });
+    }
     setError("");
     const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
@@ -180,10 +189,13 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
       window.clearTimeout(timeout);
       if (writeRequest.current === controller) {
         writeRequest.current = null;
-        if (version === generation.current) setPending(false);
+        if (version === generation.current) {
+          setPending(false);
+          setPendingItem(null);
+        }
       }
     }
   };
 
-  return { available: Boolean(data?.rehearsal && !data.formalCheckIn), inMode, current, pending, checking, error, refresh, enter, leave, run };
+  return { available: Boolean(data?.rehearsal && !data.formalCheckIn), inMode, current, pending, optimisticItem, checking, error, refresh, enter, leave, run };
 }

@@ -205,6 +205,7 @@ export default function App() {
   const rehearsalVibrationRef = useRef(new Set<string>());
   const rehearsalFirstEntryRef = useRef("");
   const rehearsalReturnPendingRef = useRef(false);
+  const rehearsalQueueAbortRef = useRef<AbortController | null>(null);
   const [myServiceContext, setMyServiceContext] = useState<MyServiceContext>(
     EMPTY_MY_SERVICE_CONTEXT
   );
@@ -1109,6 +1110,8 @@ export default function App() {
 
   const clearServiceVoiceQueue = () => {
     ++voiceQueueGenerationRef.current;
+    rehearsalQueueAbortRef.current?.abort();
+    rehearsalReturnPendingRef.current = false;
     stopVoiceStartupConfirmation();
     setReturnCuePendingAt(null);
     returnCueTriggerRef.current = null;
@@ -1118,7 +1121,7 @@ export default function App() {
     returnCueRetryCountRef.current = 0;
     voiceQueueRef.current = [];
     const audio = voiceHtmlAudioRef.current;
-    if (audio && !audio.paused) {
+    if (audio && (!audio.paused || (rehearsalVoiceScopeRef.current && audio.getAttribute("src")))) {
       audio.pause();
       audio.dispatchEvent(new Event("ended"));
     }
@@ -1346,7 +1349,7 @@ export default function App() {
     return `${voiceProfile}-${(hash >>> 0).toString(16)}-${input.length}`;
   };
 
-  const fetchVoiceBlob = async (text: string, practiceId = "") => {
+  const fetchVoiceBlob = async (text: string, practiceId = "", signal?: AbortSignal) => {
     if (typeof window === "undefined") return null;
 
     const cleanText = cleanTextForTtsBilling(text);
@@ -1361,7 +1364,7 @@ export default function App() {
       // previously cached the same speech. The server's shared TTS cache
       // and existing cost controls still apply.
       const response = await fetch("/api/voice", {
-        method: "POST", cache: "no-store",
+        method: "POST", cache: "no-store", signal,
         headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ text: cleanText, voiceProfile, rehearsalId: practiceId, serviceType: rehearsal.current?.rehearsal?.serviceType }),
       });
@@ -1579,6 +1582,22 @@ export default function App() {
     voiceProcessingRef.current = true;
     const generation = voiceQueueGenerationRef.current;
     const practiceId = rehearsalVoiceScopeRef.current;
+    const practiceController = practiceId ? new AbortController() : null;
+    if (practiceController) rehearsalQueueAbortRef.current = practiceController;
+    const practiceWait = (ms: number) => {
+      if (!practiceController) return wait(ms);
+      const signal = practiceController.signal;
+      return new Promise<void>(resolve => {
+        if (signal.aborted) { resolve(); return; }
+        const finish = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, ms);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    };
     const isCurrent = () => generation === voiceQueueGenerationRef.current
       && practiceId === rehearsalVoiceScopeRef.current;
     const releasePlayback = beginVoicePlayback();
@@ -1596,12 +1615,15 @@ export default function App() {
             await wait(360);
           }
           if (!isCurrent()) break;
-          const blob = await fetchVoiceBlob(nextText, practiceId);
+          const blob = await fetchVoiceBlob(nextText, practiceId, practiceController?.signal);
           if (!isCurrent() || (practiceId && document.visibilityState !== "visible")) break;
           if (!blob) throw new Error("語音音檔不存在。");
-          if (practiceId) {
+          // The explicit startup phrase already confirms activation. Avoid
+          // the extra reminder chime and pause for that phrase only.
+          const activation = practiceId && nextText.startsWith(cleanTextForTtsBilling(VOICE_STARTUP_CONFIRMATION));
+          if (practiceId && !activation) {
             await playSoftDing();
-            await wait(360);
+            await practiceWait(360);
             if (!isCurrent() || document.visibilityState !== "visible") break;
           }
           await playVoiceBlob(blob);
@@ -1609,7 +1631,7 @@ export default function App() {
             returnCueQueuedTextRef.current = null;
             setReturnCueRetryText(null);
           }
-          await wait(850);
+          await practiceWait(850);
         } catch (err: any) {
           if (!isCurrent()) break;
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
@@ -1647,6 +1669,7 @@ export default function App() {
       }
     } finally {
       releasePlayback();
+      if (rehearsalQueueAbortRef.current === practiceController) rehearsalQueueAbortRef.current = null;
       voiceProcessingRef.current = false;
       if (!isCurrent() && voiceQueueRef.current.length) {
         // Use the current render's service when processing a newly queued reminder.
@@ -3119,14 +3142,14 @@ export default function App() {
     onTime: personalSettings.reminderNowEnabled,
   });
 
-  const queueRehearsalSpeech = (text: string, kind: "regular" | "return" = "regular") => {
+  const queueRehearsalSpeech = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {
     if (!rehearsalVoiceId || rehearsalVoiceScopeRef.current !== rehearsalVoiceId
       || !rehearsal.current?.checkedInAt || document.visibilityState !== "visible") return;
     const clean = cleanTextForTtsBilling(text);
     if (!clean) return;
-    if (kind === "return") {
+    if (kind !== "regular") {
       returnCueQueuedTextRef.current = clean;
-      returnCueRetryCountRef.current = 0;
+      if (kind === "return") returnCueRetryCountRef.current = 0;
       setReturnCueRetryText(null);
     } else if (returnCueQueuedTextRef.current) {
       voiceQueueRef.current = voiceQueueRef.current.filter(item => item !== returnCueQueuedTextRef.current);
@@ -3138,11 +3161,11 @@ export default function App() {
     void processVoiceQueue();
   };
 
-  const announceRehearsalTask = (intro: boolean, detail: ReminderDetailLevel) => {
+  const announceRehearsalTask = (intro: boolean, detail: ReminderDetailLevel, respectReminderGuard = true) => {
     if (!rehearsal.current || !rehearsalVoiceId) return;
     const now = Date.now();
     const cues = rehearsalVoiceCues(rehearsal.current, rehearsalCueSettings());
-    const selected = nearRehearsalCue(cues, now) ? null : selectRehearsalTask(rehearsal.current.nodes, now);
+    const selected = respectReminderGuard && nearRehearsalCue(cues, now) ? null : selectRehearsalTask(rehearsal.current.nodes, now);
     const speech = selected ? buildReminderSpeechText(
       rehearsalSpeechNode(selected.node), selected.kind === "current" ? "now" : "pre5",
       detail, null, selected.kind
@@ -3184,8 +3207,17 @@ export default function App() {
       rehearsalReturnPendingRef.current = false;
       announceRehearsalTask(true, "simple");
     } else if (activeTab === "timeline" && rehearsalReturnPendingRef.current) {
-      rehearsalReturnPendingRef.current = false;
-      if (!due.length) announceRehearsalTask(false, "simple");
+      // Dense practice schedules have a cue every minute. The broad
+      // imminent-cue guard can suppress every return. Actual due reminders
+      // take priority, otherwise keep the one-off return armed until the
+      // queue and foreground audio are ready.
+      if (due.length) {
+        rehearsalReturnPendingRef.current = false;
+      } else if (!voiceProcessingRef.current && !voiceQueueRef.current.length
+        && (!voiceAudioContextRef.current || voiceAudioContextRef.current.state === "running")) {
+        rehearsalReturnPendingRef.current = false;
+        announceRehearsalTask(false, "simple", false);
+      }
     }
   }, [currentDate, rehearsalVoiceId, rehearsal.current, rehearsal.checking, activeTab, isVoiceEnabled, personalSettingsLoaded,
     personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled, personalSettings.reminderNowEnabled,
@@ -3391,7 +3423,7 @@ export default function App() {
       // pageshow, focus and visibilitychange may all fire for one return.
       appWasInBackgroundRef.current = false;
       if (rehearsalMode) {
-        rehearsalReturnPendingRef.current = Boolean(rehearsalVoiceId && activeTab === "timeline" && isVoiceEnabled);
+        rehearsalReturnPendingRef.current = Boolean(rehearsalVoiceId && isVoiceEnabled);
         void rehearsal.refresh();
         setCurrentDate(new Date());
         return;
@@ -3531,14 +3563,16 @@ export default function App() {
     if (!returnCueRetryText) return;
     if (rehearsalMode) {
       const retryPractice = () => {
-        if (rehearsalVoiceId && isVoiceEnabled && !voiceProcessingRef.current && !voiceQueueRef.current.length
+        if (rehearsalVoiceId && activeTab === "timeline" && isVoiceEnabled && personalSettings.voiceReminderEnabled
+          && returnCueRetryCountRef.current === 0 && !voiceProcessingRef.current && !voiceQueueRef.current.length
           && document.visibilityState === "visible") {
           const text = returnCueRetryText;
+          returnCueRetryCountRef.current += 1;
           setReturnCueRetryText(null);
-          queueRehearsalSpeech(text);
+          queueRehearsalSpeech(text, "return-retry");
         }
       };
-      document.addEventListener("pointerdown", retryPractice, { passive: true, once: true });
+      document.addEventListener("pointerdown", retryPractice, { passive: true });
       return () => document.removeEventListener("pointerdown", retryPractice);
     }
     const retryAfterGesture = () => {
@@ -3569,6 +3603,7 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", retryAfterGesture);
   }, [
     returnCueRetryText, activeTab, isVoiceEnabled, isAdmin, checkinStatus,
+    rehearsalMode, rehearsalVoiceId, rehearsal.current?.checkedInAt,
     currentService, checkedInService, showLiveTimeline, filteredNodes.length,
     personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled,
     personalSettings.reminderNowEnabled, personalSettings.reminderLeadMinutes,

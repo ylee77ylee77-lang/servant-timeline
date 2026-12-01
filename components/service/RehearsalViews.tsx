@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { rehearsalCursorSpan, rehearsalItemCompleted } from "@/lib/services/rehearsal-timeline";
 import { Check, MapPin, RefreshCw, User } from "lucide-react";
 import type { useServiceRehearsal } from "./useServiceRehearsal";
 type Controller = ReturnType<typeof useServiceRehearsal>;
@@ -74,8 +75,30 @@ export function RehearsalTimelineView({ controller, now, onCheckIn, onFormal }: 
 }) {
   const state = controller.current;
   const rehearsal = state?.rehearsal;
-  const nodes = state?.nodes ?? [];
-  const activeAt = nodes.reduce((latest, node) => {
+  const nodes = state?.nodes;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const markerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [cursorTop, setCursorTop] = useState<number | null>(null);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const container = containerRef.current;
+      const span = rehearsalCursorSpan(nodes ?? [], now);
+      const previous = span && markerRefs.current[span.previousId];
+      const next = span && markerRefs.current[span.nextId];
+      if (!container || !span || !previous || !next || !state?.checkedInAt) {
+        setCursorTop(null);
+        return;
+      }
+      const top = container.getBoundingClientRect().top;
+      const center = (element: HTMLDivElement) => {
+        const rect = element.getBoundingClientRect();
+        return rect.top - top + rect.height / 2;
+      };
+      setCursorTop(center(previous) + (center(next) - center(previous)) * span.ratio);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [nodes, now, state?.checkedInAt]);
+  const activeAt = (nodes ?? []).reduce((latest, node) => {
     const due = Date.parse(node.dueAt);
     return due <= now && due > latest ? due : latest;
   }, -Infinity);
@@ -87,13 +110,20 @@ export function RehearsalTimelineView({ controller, now, onCheckIn, onFormal }: 
     </div> : <>
       <p className="mb-4 rounded-2xl border border-[#785AA5]/15 bg-white px-4 py-3 text-sm font-black text-[#785AA5]">演練中｜{rehearsal.serviceType}</p>
       {controller.error && <p role="alert" className="mb-3 text-sm font-bold text-[#F25D6B]">{controller.error}</p>}
-      {nodes.length === 0 ? <div className={card}>此演練尚無任務。</div> : <div className="relative mt-2">
-        <div className="absolute bottom-6 left-[20px] top-6 w-[2px] bg-[#E6EAF0]" />
+      {!nodes?.length ? <div className={card}>此演練尚無任務。</div> : <div ref={containerRef} className="relative mt-2">
+        <div className="absolute bottom-6 left-[20px] top-6 w-[2px] bg-gradient-to-b from-[#F3EEFF] via-[#E6EAF0] to-[#FFF9F3]" />
+        {cursorTop !== null && <div className="absolute left-[20px] z-30 pointer-events-none transition-all duration-700 ease-linear" style={{ top: `${cursorTop}px`, transform: "translate(-50%, -50%)" }}>
+          <div className="relative flex items-center justify-center">
+            <span className="absolute inline-flex w-6 h-6 rounded-full opacity-30 bg-[#F25D6B] animate-ping" />
+            <span className="relative inline-flex w-4 h-4 rounded-full bg-[#F25D6B] shadow-sm shadow-[#F25D6B]/50" />
+            <span className="absolute left-1/2 -translate-x-1/2 -top-7 px-2 py-0.5 rounded-full bg-white border border-[#F25D6B]/20 shadow-sm text-[10px] font-black font-mono text-[#F25D6B] whitespace-nowrap">{time(new Date(now).toISOString())}</span>
+          </div>
+        </div>}
         {nodes.map(node => {
-          const completed = node.checklist.length > 0 && node.checklist.every(item => item.isCompleted);
+          const completed = node.checklist.length > 0 && node.checklist.every(item => rehearsalItemCompleted(item, controller.optimisticItem));
           const active = Date.parse(node.dueAt) === activeAt;
           return <div key={node.id} className="relative mb-8">
-            <div className="absolute left-0 top-4 z-10 flex h-10 w-10 items-center justify-center bg-[#FFF9F3]">
+            <div ref={element => { markerRefs.current[node.id] = element; }} className="absolute left-0 top-4 z-10 flex h-10 w-10 items-center justify-center bg-[#FFF9F3]">
               <span className="absolute -top-2.5 text-[10px] font-medium tabular-nums text-[#9CA3AF]">{time(node.dueAt)}</span>
               {completed ? <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#00B8B8]"><Check className="h-4 w-4 text-white" /></span>
                 : <span className={"rounded-full border-[3px] bg-white " + (active ? "h-5 w-5 border-[#F25D6B]/60" : "h-4 w-4 border-[#E6EAF0]")} />}
@@ -108,14 +138,19 @@ export function RehearsalTimelineView({ controller, now, onCheckIn, onFormal }: 
               </div>
               {node.checklist.length > 0 && <div className="mt-5 space-y-3">
                 <p className="text-center text-[10px] font-black tracking-widest text-[#7B7B74]">任務清單</p>
-                {node.checklist.map(item => <div key={item.id} className={"rounded-[16px] border p-3 " + (item.isCompleted ? "border-[#00B8B8]/20 bg-[#00B8B8]/5" : "border-[#E6EAF0] bg-white")}>
-                  <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-[#1F2937]">
-                    <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#008D85]" checked={item.isCompleted} disabled={controller.pending}
-                      onChange={event => { void controller.run({ action: "set-item", rehearsalId: rehearsal.id, itemId: item.id, completed: event.target.checked }); }} />
-                    <span className={"min-w-0 break-words " + (item.isCompleted ? "text-[#7B7B74] line-through" : "")}>{item.text || "任務"}</span>
-                  </label>
-                  {item.details && <details className="ml-8 text-xs font-medium text-[#7B7B74]"><summary className="cursor-pointer text-[#785AA5]">詳細說明</summary><p className="mt-1 whitespace-pre-wrap break-words">{item.details}</p></details>}
-                </div>)}
+                {node.checklist.map(item => {
+                  const checked = rehearsalItemCompleted(item, controller.optimisticItem);
+                  const saving = controller.optimisticItem?.itemId === item.id;
+                  return <div key={item.id} aria-busy={saving} className={"rounded-[16px] border p-3 " + (checked ? "border-[#00B8B8]/20 bg-[#00B8B8]/5" : "border-[#E6EAF0] bg-white")}>
+                    <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-[#1F2937]">
+                      <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#008D85]" checked={checked} disabled={controller.pending}
+                        onChange={event => { void controller.run({ action: "set-item", rehearsalId: rehearsal.id, itemId: item.id, completed: event.target.checked }); }} />
+                      <span className={"min-w-0 break-words " + (checked ? "text-[#7B7B74] line-through" : "")}>{item.text || "任務"}</span>
+                      {saving && <RefreshCw aria-label="儲存中" className="ml-auto h-3.5 w-3.5 shrink-0 animate-spin text-[#7B7B74]" />}
+                    </label>
+                    {item.details && <details className="ml-8 text-xs font-medium text-[#7B7B74]"><summary className="cursor-pointer text-[#785AA5]">詳細說明</summary><p className="mt-1 whitespace-pre-wrap break-words">{item.details}</p></details>}
+                  </div>;
+                })}
               </div>}
             </div>
           </div>;
