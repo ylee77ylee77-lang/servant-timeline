@@ -39,8 +39,7 @@ test("header manual voice toggle persists the user's choice and retains the star
   assert.ok(toggle.includes("setIsVoiceEnabled(nextEnabled)"));
   assert.ok(toggle.includes("announceVoiceActivation()"));
   assert.ok(page.includes("const announceVoiceActivation = () => {"));
-  assert.ok(toggle.includes("stopVoiceStartupConfirmation()"));
-  assert.ok(toggle.includes("setReturnCueRetryText(null)"));
+  assert.ok(toggle.includes("clearServiceVoiceQueue()"));
   assert.ok(toggle.includes("void releaseVoiceWakeLock()"));
 });
 

@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RehearsalParticipantAction, RehearsalParticipantState } from "@/lib/services/rehearsal-participant-contract";
 import { isServiceType } from "@/lib/services/catalog";
 import { isUuid } from "@/lib/services/check-in";
+import { reconcileRehearsalItems } from "@/lib/services/rehearsal-timeline";
 
 type Snapshot = RehearsalParticipantState & { onChurchNetwork: boolean };
 type Scoped<T> = { owner: string; value: T };
-type PendingItem = { owner: string; rehearsalId: string; itemId: string; completed: boolean };
+type PendingItem = { owner: string; rehearsalId: string; itemId: string; completed: boolean; saving: boolean; controller: AbortController };
 
 function parseState(value: unknown): Snapshot | null {
   if (!value || typeof value !== "object") throw new Error("演練資料無效。");
@@ -31,7 +32,14 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
   const [snapshot, setSnapshot] = useState<Scoped<Snapshot | null> | null>(null);
   const [choice, setChoice] = useState<Scoped<string | null> | null>(null);
   const [pending, setPending] = useState(false);
-  const [pendingItem, setPendingItem] = useState<PendingItem | null>(null);
+  const [pendingItems, setPendingItems] = useState<PendingItem[]>([]);
+  const itemWrites = useRef(new Map<string, PendingItem>());
+  const publishItems = useCallback(() => setPendingItems([...itemWrites.current.values()]), []);
+  const discardItems = useCallback(() => {
+    for (const item of itemWrites.current.values()) item.controller.abort();
+    itemWrites.current.clear();
+    publishItems();
+  }, [publishItems]);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const generation = useRef(0);
@@ -44,10 +52,9 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
   const selectedId = eligible && choice?.owner === userId && choice.value !== "formal" ? choice.value : null;
   const inMode = Boolean(selectedId);
   const current = data && data.rehearsal?.id === selectedId && !data.formalCheckIn ? data : null;
-  // The immediate visual response is scoped to one pending write. The
-  // authoritative snapshot remains unchanged for authorization and voice.
-  const optimisticItem = pendingItem?.owner === userId && pendingItem.rehearsalId === current?.rehearsal?.id && pending
-    ? pendingItem : null;
+  // Each item has independent optimistic feedback. Authorization and voice
+  // still use only the server-owned snapshot, not the pending overlay.
+  const optimisticItems = pendingItems.filter(item => item.owner === userId && item.rehearsalId === current?.rehearsal?.id);
 
   const refresh = useCallback(async (afterWrite = false): Promise<Snapshot | null> => {
     if (!eligible || !token || (writeRequest.current && !afterWrite)) return null;
@@ -56,6 +63,9 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
       getRequest.current.abort();
     }
     const version = generation.current;
+    // Only a GET started after a POST acknowledgement can reconcile that
+    // item. Preserve newer writes and writes still awaiting the server.
+    const acknowledged = [...itemWrites.current.values()].filter(item => !item.saving);
     const controller = new AbortController();
     getRequest.current = controller;
     setChecking(true);
@@ -71,6 +81,8 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
       const next = parseState(body);
       modeRef.current = { disabled: next === null, hasRehearsal: Boolean(next?.rehearsal), checkedIn: Boolean(next?.checkedInAt) };
       setSnapshot({ owner: userId, value: next });
+      reconcileRehearsalItems(itemWrites.current, acknowledged, next?.checkedInAt && !next.formalCheckIn ? next.rehearsal?.id ?? null : null, userId);
+      publishItems();
       setError("");
       setChoice(previous => {
         const value = previous?.owner === userId ? previous.value : null;
@@ -84,6 +96,7 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
     } catch (err) {
       if (version === generation.current && getRequest.current === controller) {
         setSnapshot({ owner: userId, value: null });
+        discardItems();
         setError(err instanceof Error && err.name !== "AbortError" ? err.message : "演練連線中斷，請重新檢查。");
       }
       return null;
@@ -94,7 +107,7 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
         if (version === generation.current) setChecking(false);
       }
     }
-  }, [eligible, token, userId]);
+  }, [eligible, token, userId, publishItems, discardItems]);
 
   useEffect(() => {
     if (!eligible || !token) return;
@@ -134,8 +147,9 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
       getRequest.current = null;
       writeRequest.current?.abort();
       writeRequest.current = null;
+      discardItems();
     };
-  }, [eligible, token, userId]);
+  }, [eligible, token, userId, discardItems]);
 
   const enter = () => {
     if (!data?.rehearsal || data.formalCheckIn) return;
@@ -148,10 +162,55 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
     setChoice({ owner: userId, value: "formal" });
   };
 
+  const setItem = async (action: Extract<RehearsalParticipantAction, { action: "set-item" }>) => {
+    if (!eligible || !token || !current?.checkedInAt || current.rehearsal?.id !== action.rehearsalId
+      || writeRequest.current || itemWrites.current.get(action.itemId)?.saving
+      || !current.nodes.some(node => node.checklist.some(item => item.id === action.itemId))) return;
+    const version = generation.current;
+    const controller = new AbortController();
+    const item: PendingItem = { owner: userId, rehearsalId: action.rehearsalId, itemId: action.itemId, completed: action.completed, saving: true, controller };
+    itemWrites.current.set(action.itemId, item);
+    publishItems();
+    setError("");
+    const isCurrent = () => version === generation.current && itemWrites.current.get(action.itemId) === item;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    let failure = "";
+    try {
+      const res = await fetch("/api/rehearsal", {
+        method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify(action), signal: controller.signal,
+      });
+      const body = await res.json().catch(() => null);
+      if (!isCurrent()) return;
+      if (!res.ok || body?.ok !== true || typeof body.completed !== "boolean") {
+        failure = body?.error || "尚未確認任務狀態。";
+        itemWrites.current.delete(action.itemId);
+      } else {
+        // Unlock this item immediately after its own acknowledgement. Keep
+        // its result visible until a later authoritative GET reconciles it.
+        itemWrites.current.set(action.itemId, { ...item, completed: body.completed, saving: false });
+      }
+    } catch {
+      if (!isCurrent()) return;
+      itemWrites.current.delete(action.itemId);
+      failure = "尚未確認任務狀態，請重新檢查。";
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    publishItems();
+    // Successful writes share a pending GET or the next poll. Only failed
+    // writes require an immediate authoritative recheck of eligibility.
+    await refresh(Boolean(failure));
+    if (failure && version === generation.current) setError(failure);
+  };
+
   const run = async (action: RehearsalParticipantAction): Promise<Snapshot | null> => {
+    if (action.action === "set-item") {
+      await setItem(action);
+      return null;
+    }
     if (!eligible || !current?.rehearsal || current.rehearsal.id !== action.rehearsalId
-      || writeRequest.current || (action.action === "check-in" && !current.onChurchNetwork)
-      || (action.action === "set-item" && !current.checkedInAt)) return null;
+      || writeRequest.current || !current.onChurchNetwork) return null;
     const version = generation.current;
     const controller = new AbortController();
     writeRequest.current = controller;
@@ -159,9 +218,6 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
     getRequest.current = null;
     setChecking(false);
     setPending(true);
-    if (action.action === "set-item") {
-      setPendingItem({ owner: userId, rehearsalId: action.rehearsalId, itemId: action.itemId, completed: action.completed });
-    }
     setError("");
     const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
@@ -191,11 +247,10 @@ export function useServiceRehearsal({ eligible, token, userId, tab }: {
         writeRequest.current = null;
         if (version === generation.current) {
           setPending(false);
-          setPendingItem(null);
         }
       }
     }
   };
 
-  return { available: Boolean(data?.rehearsal && !data.formalCheckIn), inMode, current, pending, optimisticItem, checking, error, refresh, enter, leave, run };
+  return { available: Boolean(data?.rehearsal && !data.formalCheckIn), inMode, current, pending, optimisticItems, checking, error, refresh, enter, leave, run };
 }

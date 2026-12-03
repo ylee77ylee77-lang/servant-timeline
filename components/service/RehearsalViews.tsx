@@ -120,7 +120,7 @@ export function RehearsalTimelineView({ controller, now, onCheckIn, onFormal }: 
           </div>
         </div>}
         {nodes.map(node => {
-          const completed = node.checklist.length > 0 && node.checklist.every(item => rehearsalItemCompleted(item, controller.optimisticItem));
+          const completed = node.checklist.length > 0 && node.checklist.every(item => rehearsalItemCompleted(item, controller.optimisticItems.find(pending => pending.itemId === item.id) ?? null));
           const active = Date.parse(node.dueAt) === activeAt;
           return <div key={node.id} className="relative mb-8">
             <div ref={element => { markerRefs.current[node.id] = element; }} className="absolute left-0 top-4 z-10 flex h-10 w-10 items-center justify-center bg-[#FFF9F3]">
@@ -139,11 +139,12 @@ export function RehearsalTimelineView({ controller, now, onCheckIn, onFormal }: 
               {node.checklist.length > 0 && <div className="mt-5 space-y-3">
                 <p className="text-center text-[10px] font-black tracking-widest text-[#7B7B74]">任務清單</p>
                 {node.checklist.map(item => {
-                  const checked = rehearsalItemCompleted(item, controller.optimisticItem);
-                  const saving = controller.optimisticItem?.itemId === item.id;
+                  const optimistic = controller.optimisticItems.find(pending => pending.itemId === item.id) ?? null;
+                  const checked = rehearsalItemCompleted(item, optimistic);
+                  const saving = optimistic?.saving === true;
                   return <div key={item.id} aria-busy={saving} className={"rounded-[16px] border p-3 " + (checked ? "border-[#00B8B8]/20 bg-[#00B8B8]/5" : "border-[#E6EAF0] bg-white")}>
                     <label className="flex min-h-11 items-center gap-3 text-sm font-semibold text-[#1F2937]">
-                      <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#008D85]" checked={checked} disabled={controller.pending}
+                      <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#008D85]" checked={checked} disabled={saving}
                         onChange={event => { void controller.run({ action: "set-item", rehearsalId: rehearsal.id, itemId: item.id, completed: event.target.checked }); }} />
                       <span className={"min-w-0 break-words " + (checked ? "text-[#7B7B74] line-through" : "")}>{item.text || "任務"}</span>
                       {saving && <RefreshCw aria-label="儲存中" className="ml-auto h-3.5 w-3.5 shrink-0 animate-spin text-[#7B7B74]" />}

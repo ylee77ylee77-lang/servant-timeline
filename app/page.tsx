@@ -49,7 +49,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getPublicSupabaseConfig } from '@/lib/supabase/config';
 import { isServiceType, SERVICE_TYPES, STATION_OPTIONS_BY_SERVICE } from '@/lib/services/catalog';
 import { getServiceActivationState, isLeadServiceOpen } from '@/lib/services/service-activation';
-import { VOICE_STARTUP_CONFIRMATION } from '@/lib/voice/startup-confirmation';
+import { VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation } from '@/lib/voice/startup-confirmation';
 import { rehearsalVoiceCues, dueRehearsalCues, nearRehearsalCue, selectRehearsalTask, rehearsalSpeechNode, dueRehearsalVibrationBlocks } from '@/lib/voice/rehearsal-cues';
 import { beginVoicePlayback, beginVoiceCapture, refreshVoicePlaybackMode } from '@/lib/voice/ios-audio-session';
 import {
@@ -205,7 +205,7 @@ export default function App() {
   const rehearsalVibrationRef = useRef(new Set<string>());
   const rehearsalFirstEntryRef = useRef("");
   const rehearsalReturnPendingRef = useRef(false);
-  const rehearsalQueueAbortRef = useRef<AbortController | null>(null);
+  const voiceQueueAbortRef = useRef<AbortController | null>(null);
   const [myServiceContext, setMyServiceContext] = useState<MyServiceContext>(
     EMPTY_MY_SERVICE_CONTEXT
   );
@@ -1110,7 +1110,7 @@ export default function App() {
 
   const clearServiceVoiceQueue = () => {
     ++voiceQueueGenerationRef.current;
-    rehearsalQueueAbortRef.current?.abort();
+    voiceQueueAbortRef.current?.abort();
     rehearsalReturnPendingRef.current = false;
     stopVoiceStartupConfirmation();
     setReturnCuePendingAt(null);
@@ -1121,7 +1121,7 @@ export default function App() {
     returnCueRetryCountRef.current = 0;
     voiceQueueRef.current = [];
     const audio = voiceHtmlAudioRef.current;
-    if (audio && (!audio.paused || (rehearsalVoiceScopeRef.current && audio.getAttribute("src")))) {
+    if (audio && (!audio.paused || audio.onended)) {
       audio.pause();
       audio.dispatchEvent(new Event("ended"));
     }
@@ -1190,8 +1190,6 @@ export default function App() {
     return voiceAudioContextRef.current;
   };
 
-  const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
-
   const playSoftDing = async () => {
     const ctx = getVoiceAudioContext();
     if (!ctx) return;
@@ -1227,13 +1225,23 @@ export default function App() {
     }
   };
 
-  const speakWithBrowserVoiceFallback = async (text: string) => {
+  const speakWithBrowserVoiceFallback = async (text: string, signal?: AbortSignal) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
 
     const cleanText = String(text || "").trim();
-    if (!cleanText) return;
+    if (!cleanText || signal?.aborted) return;
 
     await new Promise<void>((resolve) => {
+      let timer: number | undefined;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      signal?.addEventListener("abort", finish, { once: true });
       try {
         window.speechSynthesis.cancel();
 
@@ -1253,14 +1261,13 @@ export default function App() {
 
         if (zhVoice) utterance.voice = zhVoice;
 
-        utterance.onend = () => resolve();
-        utterance.onerror = () => resolve();
-
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        timer = window.setTimeout(finish, Math.max(3500, cleanText.length * 180));
         window.speechSynthesis.speak(utterance);
-        window.setTimeout(() => resolve(), Math.max(3500, cleanText.length * 180));
       } catch (err) {
         console.warn("瀏覽器語音備援播放失敗:", err);
-        resolve();
+        finish();
       }
     });
   };
@@ -1385,7 +1392,7 @@ export default function App() {
       }
 
       const response = await fetch("/api/voice", {
-        method: "POST",
+        method: "POST", signal,
         headers: {
           Authorization: `Bearer ${session.access_token}`,
           "Content-Type": "application/json"
@@ -1422,7 +1429,7 @@ export default function App() {
     }
 
     const response = await fetch("/api/voice", {
-      method: "POST",
+      method: "POST", signal,
       headers: {
         Authorization: `Bearer ${session.access_token}`,
         "Content-Type": "application/json"
@@ -1469,13 +1476,15 @@ export default function App() {
       audio.src = silentWav;
       audio.muted = true;
       await audio.play();
+      // A real clip may have replaced this silent unlock while play awaited.
+      if (audio.getAttribute("src") !== silentWav) return;
       audio.pause();
       audio.currentTime = 0;
       audio.muted = false;
       voiceHtmlAudioUnlockedRef.current = true;
       console.info("語音播放器已解鎖");
     } catch (err) {
-      audio.muted = false;
+      if (audio.getAttribute("src") === silentWav) audio.muted = false;
       console.warn("語音播放器尚未解鎖:", err);
     }
   };
@@ -1504,20 +1513,25 @@ export default function App() {
       audio.muted = false;
       audio.volume = 1;
       await new Promise<void>((resolve, reject) => {
-        const cleanup = () => {
+        let settled = false;
+        const finish = (error?: unknown) => {
+          if (settled) return;
+          settled = true;
           audio.onended = null;
           audio.onerror = null;
           audio.onplaying = null;
+          if (error) reject(error);
+          else resolve();
         };
-        audio.onended = () => { cleanup(); resolve(); };
-        audio.onerror = () => { cleanup(); reject(new Error("瀏覽器無法播放語音音檔。")); };
+        audio.onended = () => finish();
+        audio.onerror = () => finish(new Error("瀏覽器無法播放語音音檔。"));
         audio.onplaying = () => {
           voiceHtmlAudioUnlockedRef.current = true;
           console.info("語音開始播放", { bytes: blob.size, type: blob.type || "audio/mpeg" });
         };
         const p = audio.play();
         if (p && typeof p.catch === "function") {
-          p.catch(err => { cleanup(); reject(err); });
+          p.catch(err => finish(err));
         }
       });
     } finally {
@@ -1582,11 +1596,10 @@ export default function App() {
     voiceProcessingRef.current = true;
     const generation = voiceQueueGenerationRef.current;
     const practiceId = rehearsalVoiceScopeRef.current;
-    const practiceController = practiceId ? new AbortController() : null;
-    if (practiceController) rehearsalQueueAbortRef.current = practiceController;
-    const practiceWait = (ms: number) => {
-      if (!practiceController) return wait(ms);
-      const signal = practiceController.signal;
+    const queueController = new AbortController();
+    voiceQueueAbortRef.current = queueController;
+    const queueWait = (ms: number) => {
+      const signal = queueController.signal;
       return new Promise<void>(resolve => {
         if (signal.aborted) { resolve(); return; }
         const finish = () => {
@@ -1607,31 +1620,46 @@ export default function App() {
         const nextText = voiceQueueRef.current.shift();
         if (!nextText) continue;
         const isReturnCue = returnCueQueuedTextRef.current === nextText;
+        let retryText = nextText;
 
         try {
-          // Do not emit even a rehearsal cue tone before authorization.
-          if (!practiceId) {
-            await playSoftDing();
-            await wait(360);
+          // Both modes use the same existing, non-task startup audio cache.
+          // Only rehearsal task audio always requires fresh server authorization.
+          const activationTask = isReturnCue ? splitVoiceActivation(nextText) : null;
+          const cachedStartup = activationTask !== null && voiceStartupCachedClipRef.current?.key === getVoiceStartupCacheKey()
+            ? voiceStartupCachedClipRef.current.blob : null;
+          if (cachedStartup && cachedStartup.size > 0 && activationTask !== null) {
+            await playPreloadedVoiceActivation({
+              confirmation: cachedStartup, taskText: activationTask,
+              loadTask: text => fetchVoiceBlob(text, practiceId, queueController.signal),
+              play: playVoiceBlob,
+              isCurrent: () => isCurrent() && (!practiceId || document.visibilityState === "visible"),
+              taskStillWanted: () => returnCueQueuedTextRef.current === nextText,
+              onConfirmationComplete: () => { retryText = activationTask; },
+            });
+          } else {
+            // Cold activation retains the authorized combined clip; ordinary
+            // reminders retain their existing chime and service-specific auth.
+            if (!practiceId && activationTask === null) {
+              await playSoftDing();
+              await queueWait(360);
+            }
+            if (!isCurrent()) break;
+            const blob = await fetchVoiceBlob(nextText, practiceId, queueController.signal);
+            if (!isCurrent() || (practiceId && document.visibilityState !== "visible")) break;
+            if (!blob) throw new Error("語音音檔不存在。");
+            if (practiceId && activationTask === null) {
+              await playSoftDing();
+              await queueWait(360);
+              if (!isCurrent() || document.visibilityState !== "visible") break;
+            }
+            await playVoiceBlob(blob);
           }
-          if (!isCurrent()) break;
-          const blob = await fetchVoiceBlob(nextText, practiceId, practiceController?.signal);
-          if (!isCurrent() || (practiceId && document.visibilityState !== "visible")) break;
-          if (!blob) throw new Error("語音音檔不存在。");
-          // The explicit startup phrase already confirms activation. Avoid
-          // the extra reminder chime and pause for that phrase only.
-          const activation = practiceId && nextText.startsWith(cleanTextForTtsBilling(VOICE_STARTUP_CONFIRMATION));
-          if (practiceId && !activation) {
-            await playSoftDing();
-            await practiceWait(360);
-            if (!isCurrent() || document.visibilityState !== "visible") break;
-          }
-          await playVoiceBlob(blob);
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
             returnCueQueuedTextRef.current = null;
             setReturnCueRetryText(null);
           }
-          await practiceWait(850);
+          await queueWait(850);
         } catch (err: any) {
           if (!isCurrent()) break;
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
@@ -1642,7 +1670,8 @@ export default function App() {
             if (canRetryReturnCueAfterGesture(
               err?.name, returnCueRetryCountRef.current, document.visibilityState
             )) {
-              setReturnCueRetryText(nextText);
+              if (retryText === nextText) setReturnCueRetryText(nextText);
+              else setReturnCueRetryText(retryText || null);
             } else {
               setReturnCueRetryText(null);
             }
@@ -1661,15 +1690,15 @@ export default function App() {
             continue;
           }
 
-          if (err?.fallbackToBrowser) {
-            await speakWithBrowserVoiceFallback(nextText);
-            await wait(650);
+          if (err?.fallbackToBrowser && retryText) {
+            await speakWithBrowserVoiceFallback(retryText, queueController.signal);
+            await queueWait(650);
           }
         }
       }
     } finally {
       releasePlayback();
-      if (rehearsalQueueAbortRef.current === practiceController) rehearsalQueueAbortRef.current = null;
+      if (voiceQueueAbortRef.current === queueController) voiceQueueAbortRef.current = null;
       voiceProcessingRef.current = false;
       if (!isCurrent() && voiceQueueRef.current.length) {
         // Use the current render's service when processing a newly queued reminder.
@@ -2969,8 +2998,9 @@ export default function App() {
   // Leaving this page must also stop any pending or currently playing test.
   useEffect(() => () => stopVoiceStartupConfirmation(), [stopVoiceStartupConfirmation]);
 
+  const startupService = rehearsalVoiceId ? rehearsal.current?.rehearsal?.serviceType || currentService : currentService;
   const getVoiceStartupCacheKey = () =>
-    `${currentService}|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
+    `${startupService}|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
 
   // Load the fixed confirmation once, so the button tap normally has no TTS
   // network round trip. Keep this separate from formal task announcements.
@@ -2997,7 +3027,7 @@ export default function App() {
       body: JSON.stringify({
         startupTest: true,
         voiceProfile: personalSettings.voiceProfile,
-        serviceType: currentService
+        serviceType: startupService
       }),
       signal
     });
@@ -3025,8 +3055,9 @@ export default function App() {
   useEffect(() => {
     // Coordinators and admins may hear the fixed test before check-in; admins
     // can test at any time. The server still validates the authenticated role.
+    const practiceStartup = rehearsalMode && Boolean(rehearsalVoiceId) && (isAdmin || isCoordinator);
     if (!personalSettingsLoaded || !session.access_token
-      || (!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed()))
+      || (!practiceStartup && (!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed())))
       || !(isAdmin || isCoordinator || checkinStatus !== "not_checked_in")) return;
 
     const key = getVoiceStartupCacheKey();
@@ -3054,7 +3085,7 @@ export default function App() {
     };
   }, [
     session.access_token, personalSettingsLoaded, personalSettings.voiceProfile,
-    currentService, checkinStatus, isAdmin, isCoordinator,
+    currentService, checkinStatus, isAdmin, isCoordinator, rehearsalMode, rehearsalVoiceId, startupService,
     globalVoiceSettings.cache_version, globalVoiceSettings.speaking_rate,
     globalVoiceSettings.pitch, globalVoiceSettings.volume_gain_db
   ]);
@@ -3132,10 +3163,9 @@ export default function App() {
     }
   };
 
-  // Every explicit OFF -> ON action confirms activation and, when this user
-  // may hear live tasks, announces the current/next task in the SAME TTS clip.
-  // The fixed startup test remains available before check-in; it must never
-  // be used to bypass regular-task authorization for volunteers/coordinators.
+  // Every explicit OFF -> ON confirms activation and the eligible current/next
+  // task in the shared queue. A prepared fixed greeting may play before the
+  // separately authorized task; cold activation retains the combined clip.
   const rehearsalCueSettings = () => ({
     leadSeconds: getReminderLeadSeconds(personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds),
     advance: personalSettings.reminderPre5Enabled,
@@ -3294,14 +3324,7 @@ export default function App() {
       void requestVoiceWakeLock();
       announceVoiceActivation();
     } else {
-      stopVoiceStartupConfirmation();
-      setReturnCuePendingAt(null);
-      returnCueTriggerRef.current = null;
-      firstCheckinTimelineIntroServiceRef.current = null;
-      setReturnCueRetryText(null);
-      returnCueQueuedTextRef.current = null;
-      returnCueRetryCountRef.current = 0;
-      voiceQueueRef.current = [];
+      clearServiceVoiceQueue();
       setVoiceAssistantMessage("");
       void releaseVoiceWakeLock();
     }

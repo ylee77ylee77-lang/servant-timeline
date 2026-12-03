@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { rehearsalCursorSpan, rehearsalItemCompleted } from "../lib/services/rehearsal-timeline.ts";
+import { rehearsalCursorSpan, rehearsalItemCompleted, reconcileRehearsalItems } from "../lib/services/rehearsal-timeline.ts";
 
 const base = Date.parse("2026-12-01T23:59:00+08:00");
 const nodes = [0, 120000, 240000].map((ms, i) => ({ id: String(i), dueAt: new Date(base + ms).toISOString(), sortOrder: i }));
@@ -22,14 +22,20 @@ test("optimistic check and uncheck are visible immediately, untouched items and 
   assert.equal(rehearsalItemCompleted(item, null), false);
   assert.equal(rehearsalItemCompleted({ ...item, isCompleted: true }, { itemId: "a", completed: false }), false);
 });
-test("pending overlay is scoped and cleared after server reconciliation, live red cursor uses measured markers", () => {
+test("independent item writes stay scoped and reconcile only acknowledged entries; live red cursor remains", () => {
   const hook = fs.readFileSync("components/service/useServiceRehearsal.ts", "utf8");
   const view = fs.readFileSync("components/service/RehearsalViews.tsx", "utf8");
-  assert.match(hook, /pendingItem\?\.owner === userId && pendingItem\.rehearsalId === current\?\.rehearsal\?\.id/);
-  assert.ok(hook.indexOf("setPendingItem({ owner: userId") < hook.indexOf('method: "POST"'));
-  assert.match(hook, /const next = await refresh\(true\)/);
-  assert.match(hook, /setPendingItem\(null\)/);
-  assert.match(view, /rehearsalItemCompleted\(item, controller\.optimisticItem\)/);
+  assert.match(hook, /item\.owner === userId && item\.rehearsalId === current\?\.rehearsal\?\.id/);
+  assert.ok(hook.indexOf("itemWrites.current.set(action.itemId, item)") < hook.indexOf('method: "POST"'));
+  assert.match(hook, /itemWrites\.current\.get\(action\.itemId\)\?\.saving/);
+  assert.match(hook, /filter\(item => !item\.saving\)/);
+  assert.match(hook, /reconcileRehearsalItems\(itemWrites\.current, acknowledged,/);
+  assert.match(hook, /completed: body\.completed, saving: false/);
+  assert.match(hook, /item\.controller\.abort\(\)/);
+  assert.match(hook, /await refresh\(Boolean\(failure\)\)/);
+  assert.match(view, /rehearsalItemCompleted\(item, optimistic\)/);
+  assert.match(view, /checked=\{checked\} disabled=\{saving\}/);
+  assert.doesNotMatch(view, /checked=\{checked\} disabled=\{controller\.pending\}/);
   assert.match(view, /aria-busy=\{saving\}/);
   assert.match(view, /rehearsalCursorSpan\(nodes \?\? \[\], now\)/);
   assert.match(view, /animate-ping/);
@@ -40,7 +46,40 @@ test("external return waits for fresh state and audio, dense schedule no longer 
   assert.match(page, /respectReminderGuard && nearRehearsalCue/);
   assert.match(page, /announceRehearsalTask\(false, "simple", false\)/);
   assert.match(page, /queueRehearsalSpeech\(text, "return-retry"\)/);
-  assert.match(page, /rehearsalQueueAbortRef\.current\?\.abort\(\)/);
-  assert.match(page, /fetchVoiceBlob\(nextText, practiceId, practiceController\?\.signal\)/);
-  assert.match(page, /if \(practiceId && !activation\)/);
+  assert.match(page, /voiceQueueAbortRef\.current\?\.abort\(\)/);
+  assert.match(page, /fetchVoiceBlob\(nextText, practiceId, queueController\.signal\)/);
+  assert.match(page, /if \(practiceId && activationTask === null\)/);
+});
+
+test("both modes use one activation playback path while rehearsal tasks retain their request scope", () => {
+  const page = fs.readFileSync("app/page.tsx", "utf8");
+  assert.match(page, /const practiceStartup = rehearsalMode && Boolean\(rehearsalVoiceId\)/);
+  assert.match(page, /voiceStartupCachedClipRef\.current\?\.key === getVoiceStartupCacheKey\(\)/);
+  assert.match(page, /const activationTask = isReturnCue \? splitVoiceActivation\(nextText\) : null/);
+  assert.match(page, /await playPreloadedVoiceActivation\(\{/);
+  assert.match(page, /loadTask: text => fetchVoiceBlob\(text, practiceId, queueController\.signal\)/);
+  assert.match(page, /taskStillWanted: \(\) => returnCueQueuedTextRef\.current === nextText/);
+  assert.match(page, /const blob = await fetchVoiceBlob\(nextText, practiceId, queueController\.signal\)/);
+});
+
+test("overlapping acknowledgements preserve later clicks, and scope loss aborts pending writes", () => {
+  const make = (id: string, completed: boolean, saving: boolean, rehearsalId = "r1") =>
+    ({ owner: "lead", rehearsalId, itemId: id, completed, saving, controller: new AbortController() });
+  const a = make("a", true, false);
+  const b = make("b", true, true);
+  const writes = new Map([["a", a], ["b", b]]);
+  const acknowledged = [...writes.values()].filter(item => !item.saving);
+  const newerA = make("a", false, true);
+  const ackB = { ...b, saving: false };
+  writes.set("a", newerA);
+  writes.set("b", ackB);
+  reconcileRehearsalItems(writes, acknowledged, "r1", "lead");
+  assert.equal(writes.get("a"), newerA);
+  assert.equal(writes.get("b"), ackB);
+  reconcileRehearsalItems(writes, [ackB], "r1", "lead");
+  assert.equal(writes.size, 1);
+  assert.equal(writes.get("a")?.completed, false);
+  reconcileRehearsalItems(writes, [], "r2", "lead");
+  assert.equal(newerA.controller.signal.aborted, true);
+  assert.equal(writes.size, 0);
 });

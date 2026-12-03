@@ -19,3 +19,20 @@ export function rehearsalCursorSpan(nodes: readonly { id: string; dueAt: string;
 export function rehearsalItemCompleted(item: { id: string; isCompleted: boolean }, pending: { itemId: string; completed: boolean } | null) {
   return pending?.itemId === item.id ? pending.completed : item.isCompleted;
 }
+
+
+/** Reconcile only writes covered by this authoritative snapshot. A stale GET
+ * cannot discard a newer click; scope loss aborts any outstanding write. */
+export function reconcileRehearsalItems<T extends { owner: string; rehearsalId: string; itemId: string; controller: AbortController }>(
+  writes: Map<string, T>, acknowledged: readonly T[], rehearsalId: string | null, owner: string,
+) {
+  for (const item of writes.values()) {
+    if (!rehearsalId || item.rehearsalId !== rehearsalId || item.owner !== owner) {
+      item.controller.abort();
+      writes.delete(item.itemId);
+    }
+  }
+  for (const item of acknowledged) {
+    if (writes.get(item.itemId) === item) writes.delete(item.itemId);
+  }
+}
