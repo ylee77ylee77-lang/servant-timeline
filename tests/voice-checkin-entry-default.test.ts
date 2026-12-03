@@ -137,8 +137,12 @@ test("first-entry greeting is armed once after check-in, cleared on voice off, a
     page.indexOf("  const handleToggleVoiceReminder = () => {"),
     page.indexOf("  // The reminder setting is the default for a new session.")
   );
-  assert.ok(manualOff.includes("firstCheckinTimelineIntroServiceRef.current = null"));
-  assert.ok(manualOff.includes("stopVoiceStartupConfirmation()"));
+  assert.ok(manualOff.includes("clearServiceVoiceQueue()"));
+  const clear = page.slice(page.indexOf("  const clearServiceVoiceQueue ="), page.indexOf("  // Enter/leave"));
+  assert.ok(clear.includes("firstCheckinTimelineIntroServiceRef.current = null"));
+  assert.ok(clear.includes("stopVoiceStartupConfirmation()"));
+  assert.ok(clear.includes("voiceQueueAbortRef.current?.abort()"));
+  assert.ok(clear.includes("voiceQueueRef.current = []"));
   assert.ok(page.includes("firstCheckinTimelineCueServiceRef.current = null"));
 });
 
