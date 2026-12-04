@@ -13,7 +13,7 @@ const route = () => fs.readFileSync("app/api/voice/route.ts", "utf8");
 test("startup announcement is always the same short phrase", () => {
   assert.equal(VOICE_STARTUP_CONFIRMATION, "語音助理已開啟。");
   const source = page();
-  assert.ok(source.includes("import { VOICE_STARTUP_CONFIRMATION }"));
+  assert.match(source, /import \{ VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation \}/);
   assert.ok(!source.includes("buildVoiceReminderStatusText"));
   assert.ok(!source.includes("getNextReminderInfo"));
   assert.ok(route().includes("isStartupTest ? VOICE_STARTUP_CONFIRMATION : normalizeSpeechText(body.text)"));
@@ -51,7 +51,7 @@ test("existing voice button stays in place and confirms each transition to ON", 
   assert.ok(toggle.includes("announceVoiceActivation();"));
   assert.ok(source.includes("const announceVoiceActivation = () => {"));
   assert.ok(source.includes("void playVoiceStartupConfirmation();"));
-  assert.ok(toggle.includes("stopVoiceStartupConfirmation();"));
+  assert.ok(toggle.includes("clearServiceVoiceQueue();"));
   assert.ok(toggle.includes("void releaseVoiceWakeLock();"));
   assert.ok(source.includes("onClick={handleToggleVoiceReminder}"));
   assert.ok(source.includes('aria-pressed={isVoiceEnabled}'));
@@ -70,7 +70,8 @@ test("startup request sends no free-form speech and uses personal voice", () => 
   assert.ok(request.includes('fetch("/api/voice"'));
   assert.ok(request.includes("startupTest: true"));
   assert.ok(request.includes("voiceProfile: personalSettings.voiceProfile"));
-  assert.ok(request.includes("serviceType: currentService"));
+  assert.ok(request.includes("serviceType: startupService"));
+  assert.ok(source.includes("const startupService = rehearsalVoiceId ? rehearsal.current?.rehearsal?.serviceType || currentService : currentService;"));
   assert.ok(!request.includes("text: VOICE_STARTUP_CONFIRMATION"), "phrase must be fixed on server");
   assert.ok(request.includes("signal"));
   assert.ok(startup.includes("context.decodeAudioData(arrayBuffer)"));

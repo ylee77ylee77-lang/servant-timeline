@@ -39,14 +39,18 @@ import { AvatarSettingsCard } from '@/components/profile/AvatarSettingsCard';
 import { SystemAvatar } from '@/components/profile/SystemAvatar';
 import { PersonalPreferencesCards } from '@/components/profile/PersonalPreferencesCards';
 import { useBackgroundReminders } from '@/components/notification/useBackgroundReminders';
+import { isAppleMobile } from '@/lib/notifications/background-device-client';
 import { AdminVoiceTestCard } from '@/components/voice/AdminVoiceTestCard';
+import { useServiceRehearsal } from '@/components/service/useServiceRehearsal';
+import { RehearsalCheckInView, RehearsalTimelineView } from '@/components/service/RehearsalViews';
 import type { SettingsPanel } from '@/components/profile/SettingsAccordionCard';
 import { CommunicationHub } from '@/components/communications/CommunicationHub';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getPublicSupabaseConfig } from '@/lib/supabase/config';
 import { isServiceType, SERVICE_TYPES, STATION_OPTIONS_BY_SERVICE } from '@/lib/services/catalog';
 import { getServiceActivationState, isLeadServiceOpen } from '@/lib/services/service-activation';
-import { VOICE_STARTUP_CONFIRMATION } from '@/lib/voice/startup-confirmation';
+import { VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation } from '@/lib/voice/startup-confirmation';
+import { rehearsalVoiceCues, dueRehearsalCues, nearRehearsalCue, selectRehearsalTask, rehearsalSpeechNode, dueRehearsalVibrationBlocks } from '@/lib/voice/rehearsal-cues';
 import { beginVoicePlayback, beginVoiceCapture, refreshVoicePlaybackMode } from '@/lib/voice/ios-audio-session';
 import {
   buildFirstCheckinTimelineSpeech,
@@ -192,6 +196,16 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState("");
   const [activeTab, setActiveTab] = useState('service');
+  const rehearsal = useServiceRehearsal({ eligible: isCoordinator || isAdmin, token: session.access_token, userId: session.user.id, tab: activeTab });
+  const rehearsalMode = rehearsal.inMode;
+  const previousRehearsalMode = useRef(false);
+  const rehearsalVoiceId = rehearsalMode && rehearsal.current?.checkedInAt ? rehearsal.current.rehearsal?.id || "" : "";
+  const rehearsalVoiceScopeRef = useRef("");
+  const rehearsalSeenCuesRef = useRef(new Set<string>());
+  const rehearsalVibrationRef = useRef(new Set<string>());
+  const rehearsalFirstEntryRef = useRef("");
+  const rehearsalReturnPendingRef = useRef(false);
+  const voiceQueueAbortRef = useRef<AbortController | null>(null);
   const [myServiceContext, setMyServiceContext] = useState<MyServiceContext>(
     EMPTY_MY_SERVICE_CONTEXT
   );
@@ -508,7 +522,10 @@ export default function App() {
     accessToken: session.access_token, userId: session.user.id,
     loaded: personalSettingsLoaded, enabled: personalSettings.vibrationReminderEnabled,
     allowPreview: isAdmin,
-    adminTestService: isAdmin && activeTab === "timeline" ? currentService : "",
+    allowRehearsal: isAdmin || isCoordinator,
+    rehearsalMode,
+    rehearsalId: rehearsalVoiceId,
+    adminTestService: isAdmin && !rehearsalMode && activeTab === "timeline" ? currentService : "",
     serviceType: checkinStatus !== "not_checked_in" && checkInId ? checkedInService : "",
     checkInId,
   });
@@ -677,6 +694,10 @@ export default function App() {
       backgroundReminder.onPreferenceChange(patch.vibrationReminderEnabled);
     }
     if (typeof patch.voiceReminderEnabled !== "boolean") return;
+    if (rehearsalMode) {
+      applyRehearsalVoicePreference(patch.voiceReminderEnabled);
+      return;
+    }
     const nextEnabled = patch.voiceReminderEnabled;
     if (nextEnabled && !isAdmin && (checkinStatus === "not_checked_in"
       || !isServiceType(currentService) || isCurrentServiceVoiceClosed())) {
@@ -1089,6 +1110,8 @@ export default function App() {
 
   const clearServiceVoiceQueue = () => {
     ++voiceQueueGenerationRef.current;
+    voiceQueueAbortRef.current?.abort();
+    rehearsalReturnPendingRef.current = false;
     stopVoiceStartupConfirmation();
     setReturnCuePendingAt(null);
     returnCueTriggerRef.current = null;
@@ -1098,12 +1121,39 @@ export default function App() {
     returnCueRetryCountRef.current = 0;
     voiceQueueRef.current = [];
     const audio = voiceHtmlAudioRef.current;
-    if (audio && !audio.paused) {
+    if (audio && (!audio.paused || audio.onended)) {
       audio.pause();
       audio.dispatchEvent(new Event("ended"));
     }
     window.speechSynthesis?.cancel();
   };
+
+  // Enter/leave/revoke/connection loss invalidates every pending audio fetch
+  // and the existing serialized playback queue. Never treat a rehearsal as
+  // a formal check-in or reuse a previous rehearsal's scope.
+  useEffect(() => {
+    const changed = previousRehearsalMode.current !== rehearsalMode || rehearsalVoiceScopeRef.current !== rehearsalVoiceId;
+    if (!changed) return;
+    const wasRehearsal = previousRehearsalMode.current;
+    clearServiceVoiceQueue();
+    stopTimelinePreviewAudio();
+    setVoiceAssistantMessage("");
+    rehearsalVoiceScopeRef.current = rehearsalVoiceId;
+    rehearsalReturnPendingRef.current = false;
+    if (rehearsalMode) {
+      setIsVoiceEnabled(Boolean(rehearsalVoiceId && personalSettingsLoaded && personalSettings.voiceReminderEnabled));
+    } else if (wasRehearsal) {
+      setIsVoiceEnabled(false);
+      voicePreferenceAppliedRef.current = false;
+      setVoicePreferenceInitialized(false);
+      if (activeTab === "timeline") setActiveTab("checkin");
+    }
+    previousRehearsalMode.current = rehearsalMode;
+  }, [rehearsalMode, rehearsalVoiceId, activeTab]);
+
+  useEffect(() => {
+    if (rehearsalMode && personalSettingsLoaded) setIsVoiceEnabled(Boolean(rehearsalVoiceId && personalSettings.voiceReminderEnabled));
+  }, [rehearsalMode, rehearsalVoiceId, personalSettingsLoaded, personalSettings.voiceReminderEnabled]);
 
   const stopVoiceAssistantForServiceEnd = () => {
     clearServiceVoiceQueue();
@@ -1140,8 +1190,6 @@ export default function App() {
     return voiceAudioContextRef.current;
   };
 
-  const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
-
   const playSoftDing = async () => {
     const ctx = getVoiceAudioContext();
     if (!ctx) return;
@@ -1177,13 +1225,23 @@ export default function App() {
     }
   };
 
-  const speakWithBrowserVoiceFallback = async (text: string) => {
+  const speakWithBrowserVoiceFallback = async (text: string, signal?: AbortSignal) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
 
     const cleanText = String(text || "").trim();
-    if (!cleanText) return;
+    if (!cleanText || signal?.aborted) return;
 
     await new Promise<void>((resolve) => {
+      let timer: number | undefined;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      signal?.addEventListener("abort", finish, { once: true });
       try {
         window.speechSynthesis.cancel();
 
@@ -1203,14 +1261,13 @@ export default function App() {
 
         if (zhVoice) utterance.voice = zhVoice;
 
-        utterance.onend = () => resolve();
-        utterance.onerror = () => resolve();
-
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        timer = window.setTimeout(finish, Math.max(3500, cleanText.length * 180));
         window.speechSynthesis.speak(utterance);
-        window.setTimeout(() => resolve(), Math.max(3500, cleanText.length * 180));
       } catch (err) {
         console.warn("瀏覽器語音備援播放失敗:", err);
-        resolve();
+        finish();
       }
     });
   };
@@ -1299,7 +1356,7 @@ export default function App() {
     return `${voiceProfile}-${(hash >>> 0).toString(16)}-${input.length}`;
   };
 
-  const fetchVoiceBlob = async (text: string) => {
+  const fetchVoiceBlob = async (text: string, practiceId = "", signal?: AbortSignal) => {
     if (typeof window === "undefined") return null;
 
     const cleanText = cleanTextForTtsBilling(text);
@@ -1309,6 +1366,24 @@ export default function App() {
     const cacheId = createVoiceCacheId(cleanText, voiceProfile);
     const cacheUrl = `${window.location.origin}/voice-cache/${cacheId}.mp3`;
 
+    if (practiceId) {
+      // Rehearsal must reauthorize at the server, even if this phone has
+      // previously cached the same speech. The server's shared TTS cache
+      // and existing cost controls still apply.
+      const response = await fetch("/api/voice", {
+        method: "POST", cache: "no-store", signal,
+        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText, voiceProfile, rehearsalId: practiceId, serviceType: rehearsal.current?.rehearsal?.serviceType }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        const error: any = new Error(payload?.error || "演練語音尚未確認。");
+        error.reason = payload?.reason || "";
+        throw error;
+      }
+      return response.blob();
+    }
+
     if ("caches" in window) {
       const cache = await caches.open(VOICE_AUDIO_CACHE_NAME);
       const cached = await cache.match(cacheUrl);
@@ -1317,7 +1392,7 @@ export default function App() {
       }
 
       const response = await fetch("/api/voice", {
-        method: "POST",
+        method: "POST", signal,
         headers: {
           Authorization: `Bearer ${session.access_token}`,
           "Content-Type": "application/json"
@@ -1354,7 +1429,7 @@ export default function App() {
     }
 
     const response = await fetch("/api/voice", {
-      method: "POST",
+      method: "POST", signal,
       headers: {
         Authorization: `Bearer ${session.access_token}`,
         "Content-Type": "application/json"
@@ -1401,13 +1476,15 @@ export default function App() {
       audio.src = silentWav;
       audio.muted = true;
       await audio.play();
+      // A real clip may have replaced this silent unlock while play awaited.
+      if (audio.getAttribute("src") !== silentWav) return;
       audio.pause();
       audio.currentTime = 0;
       audio.muted = false;
       voiceHtmlAudioUnlockedRef.current = true;
       console.info("語音播放器已解鎖");
     } catch (err) {
-      audio.muted = false;
+      if (audio.getAttribute("src") === silentWav) audio.muted = false;
       console.warn("語音播放器尚未解鎖:", err);
     }
   };
@@ -1436,20 +1513,25 @@ export default function App() {
       audio.muted = false;
       audio.volume = 1;
       await new Promise<void>((resolve, reject) => {
-        const cleanup = () => {
+        let settled = false;
+        const finish = (error?: unknown) => {
+          if (settled) return;
+          settled = true;
           audio.onended = null;
           audio.onerror = null;
           audio.onplaying = null;
+          if (error) reject(error);
+          else resolve();
         };
-        audio.onended = () => { cleanup(); resolve(); };
-        audio.onerror = () => { cleanup(); reject(new Error("瀏覽器無法播放語音音檔。")); };
+        audio.onended = () => finish();
+        audio.onerror = () => finish(new Error("瀏覽器無法播放語音音檔。"));
         audio.onplaying = () => {
           voiceHtmlAudioUnlockedRef.current = true;
           console.info("語音開始播放", { bytes: blob.size, type: blob.type || "audio/mpeg" });
         };
         const p = audio.play();
         if (p && typeof p.catch === "function") {
-          p.catch(err => { cleanup(); reject(err); });
+          p.catch(err => finish(err));
         }
       });
     } finally {
@@ -1513,7 +1595,24 @@ export default function App() {
     if (voiceProcessingRef.current) return;
     voiceProcessingRef.current = true;
     const generation = voiceQueueGenerationRef.current;
-    const isCurrent = () => generation === voiceQueueGenerationRef.current;
+    const practiceId = rehearsalVoiceScopeRef.current;
+    const queueController = new AbortController();
+    voiceQueueAbortRef.current = queueController;
+    const queueWait = (ms: number) => {
+      const signal = queueController.signal;
+      return new Promise<void>(resolve => {
+        if (signal.aborted) { resolve(); return; }
+        const finish = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, ms);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    };
+    const isCurrent = () => generation === voiceQueueGenerationRef.current
+      && practiceId === rehearsalVoiceScopeRef.current;
     const releasePlayback = beginVoicePlayback();
 
     try {
@@ -1521,20 +1620,46 @@ export default function App() {
         const nextText = voiceQueueRef.current.shift();
         if (!nextText) continue;
         const isReturnCue = returnCueQueuedTextRef.current === nextText;
+        let retryText = nextText;
 
         try {
-          await playSoftDing();
-          await wait(360);
-          if (!isCurrent()) break;
-          const blob = await fetchVoiceBlob(nextText);
-          if (!isCurrent()) break;
-          if (!blob) throw new Error("語音音檔不存在。");
-          await playVoiceBlob(blob);
+          // Both modes use the same existing, non-task startup audio cache.
+          // Only rehearsal task audio always requires fresh server authorization.
+          const activationTask = isReturnCue ? splitVoiceActivation(nextText) : null;
+          const cachedStartup = activationTask !== null && voiceStartupCachedClipRef.current?.key === getVoiceStartupCacheKey()
+            ? voiceStartupCachedClipRef.current.blob : null;
+          if (cachedStartup && cachedStartup.size > 0 && activationTask !== null) {
+            await playPreloadedVoiceActivation({
+              confirmation: cachedStartup, taskText: activationTask,
+              loadTask: text => fetchVoiceBlob(text, practiceId, queueController.signal),
+              play: playVoiceBlob,
+              isCurrent: () => isCurrent() && (!practiceId || document.visibilityState === "visible"),
+              taskStillWanted: () => returnCueQueuedTextRef.current === nextText,
+              onConfirmationComplete: () => { retryText = activationTask; },
+            });
+          } else {
+            // Cold activation retains the authorized combined clip; ordinary
+            // reminders retain their existing chime and service-specific auth.
+            if (!practiceId && activationTask === null) {
+              await playSoftDing();
+              await queueWait(360);
+            }
+            if (!isCurrent()) break;
+            const blob = await fetchVoiceBlob(nextText, practiceId, queueController.signal);
+            if (!isCurrent() || (practiceId && document.visibilityState !== "visible")) break;
+            if (!blob) throw new Error("語音音檔不存在。");
+            if (practiceId && activationTask === null) {
+              await playSoftDing();
+              await queueWait(360);
+              if (!isCurrent() || document.visibilityState !== "visible") break;
+            }
+            await playVoiceBlob(blob);
+          }
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
             returnCueQueuedTextRef.current = null;
             setReturnCueRetryText(null);
           }
-          await wait(850);
+          await queueWait(850);
         } catch (err: any) {
           if (!isCurrent()) break;
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
@@ -1545,7 +1670,8 @@ export default function App() {
             if (canRetryReturnCueAfterGesture(
               err?.name, returnCueRetryCountRef.current, document.visibilityState
             )) {
-              setReturnCueRetryText(nextText);
+              if (retryText === nextText) setReturnCueRetryText(nextText);
+              else setReturnCueRetryText(retryText || null);
             } else {
               setReturnCueRetryText(null);
             }
@@ -1553,19 +1679,26 @@ export default function App() {
           // 已經播放過第一次提示音；若雲端 TTS 超過月用量或暫時不可用，退回瀏覽器語音，不再補第二聲。
           console.error("語音助理播放失敗:", err);
 
+          if (practiceId && err?.reason === "rehearsal_closed") {
+            clearServiceVoiceQueue();
+            void rehearsal.refresh();
+            break;
+          }
+
           if (err?.reason === "service_closed" || err?.reason === "service_date_expired") {
             stopVoiceAssistantForServiceEnd();
             continue;
           }
 
-          if (err?.fallbackToBrowser) {
-            await speakWithBrowserVoiceFallback(nextText);
-            await wait(650);
+          if (err?.fallbackToBrowser && retryText) {
+            await speakWithBrowserVoiceFallback(retryText, queueController.signal);
+            await queueWait(650);
           }
         }
       }
     } finally {
       releasePlayback();
+      if (voiceQueueAbortRef.current === queueController) voiceQueueAbortRef.current = null;
       voiceProcessingRef.current = false;
       if (!isCurrent() && voiceQueueRef.current.length) {
         // Use the current render's service when processing a newly queued reminder.
@@ -1577,6 +1710,7 @@ export default function App() {
   useEffect(() => { processVoiceQueueRef.current = processVoiceQueue; });
 
   const speak = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {
+    if (rehearsalMode || rehearsalVoiceScopeRef.current) return;
     const cleanText = String(text || "").trim();
     const billableCleanText = cleanTextForTtsBilling(cleanText);
     if (!billableCleanText) return;
@@ -2188,6 +2322,7 @@ export default function App() {
     }
     // A fixed startup test is allowed before check-in; scheduled announcements
     // require a check-in for non-admins. Admin role is verified by AuthProvider.
+    if (rehearsalMode) return;
     if (!isVoiceEnabled || (!isAdmin && checkinStatus === "not_checked_in")
       || (!isAdmin && isCurrentServiceVoiceClosed()) || nodes.length === 0
       || !personalSettings.voiceReminderEnabled) return;
@@ -2400,6 +2535,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (rehearsalMode) { lastTaskBlockIdRef.current = null; setTaskBlockNotice(""); return; }
     if (!currentTime || !activeNodeId || filteredNodes.length === 0) return;
 
     if (lastTaskBlockIdRef.current === null) {
@@ -2435,9 +2571,22 @@ export default function App() {
     activeNodeId,
     currentTime,
     filteredNodes.length,
-    personalSettings.vibrationReminderEnabled
+    personalSettings.vibrationReminderEnabled, rehearsalMode
   ]);
 
+
+  // Independent of voice. Apple devices use the existing Web Push worker;
+  // never also invoke the local vibration path on those devices.
+  useEffect(() => {
+    if (!rehearsalVoiceId || !rehearsal.current || !currentDate
+      || !personalSettingsLoaded || !personalSettings.vibrationReminderEnabled
+      || rehearsal.checking || document.visibilityState !== "visible"
+      || isAppleMobile()) return;
+    for (const block of dueRehearsalVibrationBlocks(rehearsal.current, currentDate.getTime(), rehearsalVibrationRef.current)) {
+      rehearsalVibrationRef.current.add(block.key);
+      triggerVibration(getTaskBlockVibrationPattern(block.node.content));
+    }
+  }, [rehearsalVoiceId, rehearsal.current, currentDate, rehearsal.checking, personalSettingsLoaded, personalSettings.vibrationReminderEnabled]);
 
   const getCurrentMinuteValue = () => {
     const now = currentDate || new Date();
@@ -2849,8 +2998,9 @@ export default function App() {
   // Leaving this page must also stop any pending or currently playing test.
   useEffect(() => () => stopVoiceStartupConfirmation(), [stopVoiceStartupConfirmation]);
 
+  const startupService = rehearsalVoiceId ? rehearsal.current?.rehearsal?.serviceType || currentService : currentService;
   const getVoiceStartupCacheKey = () =>
-    `${currentService}|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
+    `${startupService}|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
 
   // Load the fixed confirmation once, so the button tap normally has no TTS
   // network round trip. Keep this separate from formal task announcements.
@@ -2877,7 +3027,7 @@ export default function App() {
       body: JSON.stringify({
         startupTest: true,
         voiceProfile: personalSettings.voiceProfile,
-        serviceType: currentService
+        serviceType: startupService
       }),
       signal
     });
@@ -2905,8 +3055,9 @@ export default function App() {
   useEffect(() => {
     // Coordinators and admins may hear the fixed test before check-in; admins
     // can test at any time. The server still validates the authenticated role.
+    const practiceStartup = rehearsalMode && Boolean(rehearsalVoiceId) && (isAdmin || isCoordinator);
     if (!personalSettingsLoaded || !session.access_token
-      || (!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed()))
+      || (!practiceStartup && (!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed())))
       || !(isAdmin || isCoordinator || checkinStatus !== "not_checked_in")) return;
 
     const key = getVoiceStartupCacheKey();
@@ -2934,7 +3085,7 @@ export default function App() {
     };
   }, [
     session.access_token, personalSettingsLoaded, personalSettings.voiceProfile,
-    currentService, checkinStatus, isAdmin, isCoordinator,
+    currentService, checkinStatus, isAdmin, isCoordinator, rehearsalMode, rehearsalVoiceId, startupService,
     globalVoiceSettings.cache_version, globalVoiceSettings.speaking_rate,
     globalVoiceSettings.pitch, globalVoiceSettings.volume_gain_db
   ]);
@@ -3012,11 +3163,98 @@ export default function App() {
     }
   };
 
-  // Every explicit OFF -> ON action confirms activation and, when this user
-  // may hear live tasks, announces the current/next task in the SAME TTS clip.
-  // The fixed startup test remains available before check-in; it must never
-  // be used to bypass regular-task authorization for volunteers/coordinators.
+  // Every explicit OFF -> ON confirms activation and the eligible current/next
+  // task in the shared queue. A prepared fixed greeting may play before the
+  // separately authorized task; cold activation retains the combined clip.
+  const rehearsalCueSettings = () => ({
+    leadSeconds: getReminderLeadSeconds(personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds),
+    advance: personalSettings.reminderPre5Enabled,
+    onTime: personalSettings.reminderNowEnabled,
+  });
+
+  const queueRehearsalSpeech = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {
+    if (!rehearsalVoiceId || rehearsalVoiceScopeRef.current !== rehearsalVoiceId
+      || !rehearsal.current?.checkedInAt || document.visibilityState !== "visible") return;
+    const clean = cleanTextForTtsBilling(text);
+    if (!clean) return;
+    if (kind !== "regular") {
+      returnCueQueuedTextRef.current = clean;
+      if (kind === "return") returnCueRetryCountRef.current = 0;
+      setReturnCueRetryText(null);
+    } else if (returnCueQueuedTextRef.current) {
+      voiceQueueRef.current = voiceQueueRef.current.filter(item => item !== returnCueQueuedTextRef.current);
+      returnCueQueuedTextRef.current = null;
+      setReturnCueRetryText(null);
+    }
+    stopVoiceStartupConfirmation();
+    voiceQueueRef.current.push(clean);
+    void processVoiceQueue();
+  };
+
+  const announceRehearsalTask = (intro: boolean, detail: ReminderDetailLevel, respectReminderGuard = true) => {
+    if (!rehearsal.current || !rehearsalVoiceId) return;
+    const now = Date.now();
+    const cues = rehearsalVoiceCues(rehearsal.current, rehearsalCueSettings());
+    const selected = respectReminderGuard && nearRehearsalCue(cues, now) ? null : selectRehearsalTask(rehearsal.current.nodes, now);
+    const speech = selected ? buildReminderSpeechText(
+      rehearsalSpeechNode(selected.node), selected.kind === "current" ? "now" : "pre5",
+      detail, null, selected.kind
+    ) : "";
+    const text = intro ? buildFirstCheckinTimelineSpeech(speech, VOICE_STARTUP_CONFIRMATION) || VOICE_STARTUP_CONFIRMATION : speech;
+    if (text) queueRehearsalSpeech(text, "return");
+  };
+
+  const applyRehearsalVoicePreference = (enabled: boolean) => {
+    clearServiceVoiceQueue();
+    setIsVoiceEnabled(Boolean(enabled && rehearsalVoiceId));
+    if (!enabled || !rehearsalVoiceId) {
+      void releaseVoiceWakeLock();
+      return;
+    }
+    if (rehearsal.current?.checkedInAt) rehearsalFirstEntryRef.current = rehearsalVoiceId + ":" + rehearsal.current.checkedInAt;
+    void requestVoiceWakeLock();
+    announceRehearsalTask(true, personalSettings.voiceDetailLevel);
+  };
+
+  // Use absolute snapshot timestamps, not the weekday or HH:mm of a formal
+  // service. A 15-second grace window matches the existing formal scheduler.
+  // Poll errors remove current scope; missing/ended sessions cannot speak.
+  useEffect(() => {
+    if (!rehearsalVoiceId || !rehearsal.current || !currentDate || !personalSettingsLoaded
+      || !isVoiceEnabled || !personalSettings.voiceReminderEnabled
+      || document.visibilityState !== "visible" || rehearsal.checking) return;
+    const now = currentDate.getTime();
+    const settings = rehearsalCueSettings();
+    const cues = rehearsalVoiceCues(rehearsal.current, settings);
+    const due = dueRehearsalCues(cues, now, rehearsalSeenCuesRef.current);
+    for (const cue of due) {
+      rehearsalSeenCuesRef.current.add(cue.key);
+      queueRehearsalSpeech(buildReminderSpeechText(rehearsalSpeechNode(cue.node), cue.kind, personalSettings.voiceDetailLevel, settings.leadSeconds));
+    }
+    const entry = rehearsalVoiceId + ":" + rehearsal.current.checkedInAt;
+    if (activeTab === "timeline" && rehearsalFirstEntryRef.current !== entry) {
+      rehearsalFirstEntryRef.current = entry;
+      rehearsalReturnPendingRef.current = false;
+      announceRehearsalTask(true, "simple");
+    } else if (activeTab === "timeline" && rehearsalReturnPendingRef.current) {
+      // Dense practice schedules have a cue every minute. The broad
+      // imminent-cue guard can suppress every return. Actual due reminders
+      // take priority, otherwise keep the one-off return armed until the
+      // queue and foreground audio are ready.
+      if (due.length) {
+        rehearsalReturnPendingRef.current = false;
+      } else if (!voiceProcessingRef.current && !voiceQueueRef.current.length
+        && (!voiceAudioContextRef.current || voiceAudioContextRef.current.state === "running")) {
+        rehearsalReturnPendingRef.current = false;
+        announceRehearsalTask(false, "simple", false);
+      }
+    }
+  }, [currentDate, rehearsalVoiceId, rehearsal.current, rehearsal.checking, activeTab, isVoiceEnabled, personalSettingsLoaded,
+    personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled, personalSettings.reminderNowEnabled,
+    personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds, personalSettings.voiceDetailLevel]);
+
   const announceVoiceActivation = () => {
+    if (rehearsalMode) { announceRehearsalTask(true, personalSettings.voiceDetailLevel); return; }
     const mayAnnounceTasks = isServiceType(currentService)
       && (isAdmin || (checkinStatus !== "not_checked_in" && !isCurrentServiceVoiceClosed()))
       && showLiveTimeline && !isLoading;
@@ -3065,6 +3303,12 @@ export default function App() {
   const handleToggleVoiceReminder = () => {
     const nextEnabled = !isVoiceEnabled;
 
+    if (rehearsalMode) {
+      setPersonalSettings(prev => ({ ...prev, voiceReminderEnabled: nextEnabled }));
+      applyRehearsalVoicePreference(nextEnabled);
+      return;
+    }
+
     if (nextEnabled && !isAdmin && isCurrentServiceVoiceClosed()) {
       setCustomAlert({ isOpen: true, message: "本場服事已結束，語音助理已關閉。" });
       stopVoiceAssistantForServiceEnd();
@@ -3080,14 +3324,7 @@ export default function App() {
       void requestVoiceWakeLock();
       announceVoiceActivation();
     } else {
-      stopVoiceStartupConfirmation();
-      setReturnCuePendingAt(null);
-      returnCueTriggerRef.current = null;
-      firstCheckinTimelineIntroServiceRef.current = null;
-      setReturnCueRetryText(null);
-      returnCueQueuedTextRef.current = null;
-      returnCueRetryCountRef.current = 0;
-      voiceQueueRef.current = [];
+      clearServiceVoiceQueue();
       setVoiceAssistantMessage("");
       void releaseVoiceWakeLock();
     }
@@ -3097,6 +3334,7 @@ export default function App() {
   // start automatically when the role/service gate allows it. Never play the
   // startup confirmation without an explicit gesture (iOS restriction).
   useEffect(() => {
+    if (rehearsalMode) return;
     if (!personalSettingsLoaded || voicePreferenceAppliedRef.current) return;
     if (!personalSettings.voiceReminderEnabled) {
       voicePreferenceAppliedRef.current = true;
@@ -3109,10 +3347,11 @@ export default function App() {
     setVoicePreferenceInitialized(true);
     setIsVoiceEnabled(true);
   }, [personalSettingsLoaded, personalSettings.voiceReminderEnabled,
-    isAdmin, checkinStatus, currentService, currentDate]);
+    isAdmin, checkinStatus, currentService, currentDate, rehearsalMode]);
 
   useEffect(() => {
     if (!isVoiceEnabled) return;
+    if (rehearsalMode) return;
 
     const checkVoiceClose = () => {
       // Admins retain the assistant outside worship hours for testing and
@@ -3125,7 +3364,7 @@ export default function App() {
     checkVoiceClose();
     const timer = window.setInterval(checkVoiceClose, 60_000);
     return () => window.clearInterval(timer);
-  }, [isVoiceEnabled, currentService, isAdmin]);
+  }, [isVoiceEnabled, currentService, isAdmin, rehearsalMode]);
 
   // A screen wake lock does not keep iOS JavaScript alive while hidden.
   // Recover already-existing audio sources on foreground; a real pointer
@@ -3200,11 +3439,18 @@ export default function App() {
       // A previously unlocked HTMLAudioElement may need a fresh user gesture
       // after iOS has suspended the PWA. Do not play any audio while hidden.
       if (isVoiceEnabled) voiceHtmlAudioUnlockedRef.current = false;
+      if (rehearsalMode) clearServiceVoiceQueue();
     };
     const handleAppForegrounded = () => {
       if (!shouldQueueReturnCue(appWasInBackgroundRef.current, document.visibilityState)) return;
       // pageshow, focus and visibilitychange may all fire for one return.
       appWasInBackgroundRef.current = false;
+      if (rehearsalMode) {
+        rehearsalReturnPendingRef.current = Boolean(rehearsalVoiceId && isVoiceEnabled);
+        void rehearsal.refresh();
+        setCurrentDate(new Date());
+        return;
+      }
       if (isVoiceEnabled) {
         // iOS may have suspended the one-second clock in the background.
         // Re-evaluate any *currently due* formal reminder immediately.
@@ -3228,10 +3474,11 @@ export default function App() {
       window.removeEventListener("pageshow", handleAppForegrounded);
       window.removeEventListener("focus", handleAppForegrounded);
     };
-  }, [isVoiceEnabled]);
+  }, [isVoiceEnabled, rehearsalMode, rehearsalVoiceId, activeTab, rehearsal.refresh]);
 
   useEffect(() => {
     if (returnCuePendingAt === null) return;
+    if (rehearsalMode) return;
     if (activeTab !== "timeline" || (typeof document !== "undefined" && document.visibilityState !== "visible")) return;
 
     const now = new Date();
@@ -3309,6 +3556,7 @@ export default function App() {
   // check-in. An external-app return uses the same pending queue, so the
   // two triggers cannot create duplicate current/next task announcements.
   useEffect(() => {
+    if (rehearsalMode) return;
     const service = firstCheckinTimelineCueServiceRef.current;
     if (!service || activeTab !== "timeline") return;
     const verifiedCheckin = checkinStatus !== "not_checked_in" && checkedInService === service;
@@ -3336,6 +3584,20 @@ export default function App() {
   // Do not bypass the volunteer's service/check-in restrictions or formal reminders.
   useEffect(() => {
     if (!returnCueRetryText) return;
+    if (rehearsalMode) {
+      const retryPractice = () => {
+        if (rehearsalVoiceId && activeTab === "timeline" && isVoiceEnabled && personalSettings.voiceReminderEnabled
+          && returnCueRetryCountRef.current === 0 && !voiceProcessingRef.current && !voiceQueueRef.current.length
+          && document.visibilityState === "visible") {
+          const text = returnCueRetryText;
+          returnCueRetryCountRef.current += 1;
+          setReturnCueRetryText(null);
+          queueRehearsalSpeech(text, "return-retry");
+        }
+      };
+      document.addEventListener("pointerdown", retryPractice, { passive: true });
+      return () => document.removeEventListener("pointerdown", retryPractice);
+    }
     const retryAfterGesture = () => {
       if (document.visibilityState !== "visible" || activeTab !== "timeline"
         || voiceProcessingRef.current || voiceQueueRef.current.length > 0) return;
@@ -3364,6 +3626,7 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", retryAfterGesture);
   }, [
     returnCueRetryText, activeTab, isVoiceEnabled, isAdmin, checkinStatus,
+    rehearsalMode, rehearsalVoiceId, rehearsal.current?.checkedInAt,
     currentService, checkedInService, showLiveTimeline, filteredNodes.length,
     personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled,
     personalSettings.reminderNowEnabled, personalSettings.reminderLeadMinutes,
@@ -4648,7 +4911,12 @@ export default function App() {
     else void handleLocalCheckin();
   };
 
+  const returnToFormalCheckIn = () => { rehearsal.leave(); setActiveTab("checkin"); };
+
   const renderCheckinView = () => {
+    if (rehearsalMode) return <RehearsalCheckInView controller={rehearsal}
+      identity={<><SystemAvatar config={authAvatarConfig} displayName={displayCheckinName || "服事同工"} size={52} /><h3 className="min-w-0 break-words text-xl font-black text-[#1F2937]">{displayCheckinName || "服事同工"}</h3></>}
+      onTimeline={() => setActiveTab("timeline")} onFormal={returnToFormalCheckIn} />;
     const isCheckedIn = checkinStatus !== "not_checked_in";
     const stationReady = checkinStatus === "station_confirmed";
     const correctionOptions = leadCheckIn.enabled && isCheckedIn && leadCheckIn.canCorrect && !stationReady
@@ -4667,8 +4935,9 @@ export default function App() {
 
     return (
       <div className="flex-1 overflow-y-auto pb-28 px-5 pt-6 bg-[#FFF9F3]">
-        <div className="mb-6 px-1">
+        <div className="mb-6 flex items-center justify-between gap-2 px-1">
           <h2 className="text-2xl font-extrabold text-[#1F2937] tracking-tight">報到</h2>
+          {rehearsal.available && !isCheckedIn && <button type="button" className="min-h-11 rounded-xl border border-[#785AA5]/25 bg-white px-3 text-xs font-black text-[#785AA5]" onClick={rehearsal.enter}>進入演練</button>}
         </div>
 
         <div className="bg-white p-6 rounded-[24px] border border-[#E6EAF0] shadow-lg shadow-[#785AA5]/5 mb-5">
@@ -5198,6 +5467,7 @@ export default function App() {
   };
 
   const renderTimelineView = () => {
+    if (rehearsalMode) return <RehearsalTimelineView controller={rehearsal} now={currentDate?.getTime() ?? Date.now()} onCheckIn={() => setActiveTab("checkin")} onFormal={returnToFormalCheckIn} />;
     return (
       <div className="flex-1 overflow-y-auto pb-28 px-5 pt-6 bg-[#FFF9F3]">
         {isAdmin && backgroundReminder.adminTimelineTestEnabled && personalSettings.vibrationReminderEnabled && backgroundReminder.status && (
@@ -6726,7 +6996,15 @@ export default function App() {
     </div>
   </div>
 
-  {activeTab !== "checkin" && activeTab !== "service" && (
+  {rehearsalMode && <div className="mt-3 flex items-center justify-between gap-2">
+    <p className="text-xs font-black text-[#785AA5]">服事演練中</p>
+    {rehearsalVoiceId && activeTab === "timeline" && <button type="button" onClick={handleToggleVoiceReminder} aria-pressed={isVoiceEnabled}
+      className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-black ${isVoiceEnabled ? "border-[#F25D6B]/20 bg-[#FFF2F4] text-[#F25D6B]" : "border-[#E6EAF0] bg-white text-[#7B7B74]"}`}>
+      {isVoiceEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}語音助理
+    </button>}
+  </div>}
+  {rehearsalMode && rehearsalVoiceId && (voiceAudioRecoveryNeeded || returnCueRetryText) && <p role="status" className="mt-2 text-[11px] font-semibold text-[#F25D6B]">若未聽到語音，請輕觸畫面或檢查音量。</p>}
+  {!rehearsalMode && activeTab !== "checkin" && activeTab !== "service" && (
     <>
       {/* 第二層：狀態與語音控制 */}
       <div className={`grid gap-2 mt-5 ${canUseQuestionAssistant ? "grid-cols-3" : "grid-cols-2"}`}>
@@ -6824,7 +7102,7 @@ export default function App() {
   )}
 </header>
         {/* 主內容區 */}
-        {fetchError ? (
+        {fetchError && !(rehearsalMode && (activeTab === "checkin" || activeTab === "timeline")) ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[#FFF9F3] text-center overflow-y-auto pb-28">
             <div className="w-16 h-16 bg-[#FFF2F4] rounded-full flex items-center justify-center mb-4">
                <AlertCircle className="w-8 h-8 text-[#F25D6B]" />
@@ -7050,7 +7328,7 @@ export default function App() {
                 key={item.key}
                 type="button"
                 onClick={() => {
-                  if (item.key === "timeline" && isVoiceEnabled) {
+                  if (item.key === "timeline" && isVoiceEnabled && !rehearsalMode) {
                     const audioContext = getVoiceAudioContext();
                     if (audioContext && audioContext.state !== "running") {
                       void audioContext.resume().catch(() => {});

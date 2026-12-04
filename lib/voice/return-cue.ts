@@ -94,10 +94,9 @@ export function isNearFormalVoiceReminder(
 }
 
 /**
- * Use one serialized TTS clip for the first post-check-in entry. The separate
- * startup test is a WebAudio source, so playing it and then calling speak()
- * can cancel the introduction before it finishes. A single clip preserves
- * both phrases, their order, formal-reminder preemption and iOS retry.
+ * Represent activation and task as one queue entry. On a warm start the
+ * shared player can split off the preloaded fixed phrase; on a cold start
+ * the combined clip is retained. Both paths preserve speech order.
  */
 export function buildFirstCheckinTimelineSpeech(taskSpeech: string, startupSpeech: string): string {
   const task = taskSpeech.trim();

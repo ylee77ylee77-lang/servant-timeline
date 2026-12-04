@@ -64,11 +64,10 @@ test("turning voice off or closing service discards retry without changing check
   const source = page();
   const close = source.slice(source.indexOf('  const clearServiceVoiceQueue = () => {'), source.indexOf('  const stopVoiceAssistantForServiceEnd = () => {'));
   const toggle = source.slice(source.indexOf('  const handleToggleVoiceReminder = () => {'), source.indexOf('  useEffect(() => {\n    if (!isVoiceEnabled) return;', source.indexOf('  const handleToggleVoiceReminder = () => {')));
-  for (const block of [close, toggle]) {
-    assert.ok(block.includes('setReturnCuePendingAt(null)'));
-    assert.ok(block.includes('setReturnCueRetryText(null)'));
-    assert.ok(block.includes('returnCueQueuedTextRef.current = null'));
-  }
+  assert.ok(toggle.includes("clearServiceVoiceQueue()"));
+  assert.ok(close.includes('setReturnCuePendingAt(null)'));
+  assert.ok(close.includes('setReturnCueRetryText(null)'));
+  assert.ok(close.includes('returnCueQueuedTextRef.current = null'));
   assert.ok(toggle.includes('setIsVoiceEnabled(nextEnabled)'));
   assert.ok(!toggle.includes('setCheckedInService('));
   assert.ok(toggle.includes('setPersonalSettings(prev => ({ ...prev, voiceReminderEnabled: nextEnabled }))'));
