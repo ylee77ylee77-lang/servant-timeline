@@ -17,8 +17,8 @@
 ## 部署與回復
 1. PR 的完整 CI（含 migration、Vault/pg_net rollback-only 測試與 security advisors）通過後審閱，未核准前不合併。
 2. 預覽與正式共用資料庫，故正式註冊及 dispatch 僅允許 production 環境，功能旗標預設停用；不可為實測開放共用資料庫。需另行核准隔離測試環境或管理員限定的正式驗收計畫。
-3. 審查 extension 狀態、Data API exposed schemas、登入角色及成本。migration 只建立表和函式，不會啟用 extension、建立 cron job 或送通知。以核准的部署流程套用 migration，再驗證 migration 歷史、RLS 和安全 advisors。
-4. 以安全管理介面設定新的正式 VAPID 金鑰、獨立長期 dispatch HMAC secret（Vercel `BACKGROUND_REMINDER_DISPATCH_SECRET` 與 Vault 名稱 `background_reminder_dispatch_secret` 需一致）；不得輸出值或沿用測試金鑰。部署程式時先保持 `ENABLE_BACKGROUND_TASK_REMINDERS` 停用。
+3. 審查 extension 狀態、Data API exposed schemas、登入角色及成本。migration 只建立表和函式，不會啟用 extension、建立 cron job 或送通知。正式網址配置（第 4 項）必須在派送網址遷移之前完成。以核准的部署流程套用 migration，再驗證 migration 歷史、RLS 和安全 advisors。
+4. **網址遷移前置條件**：若正式排程已運作，先在正式 Vault 設定唯一的 `background_reminder_dispatch_url` 為 `https://servant-timeline.vercel.app/api/background-reminders/dispatch`，只查驗名稱、數量及網址比對結果，不輸出密鑰。遷移前仍使用原固定網址；遷移後缺少或重複配置、不在精確 HTTPS 白名單內的網址均停止派送，沒有正式站預設值。正式／QA 專案不得共用簽章或 VAPID 金鑰。QA Vault 網址必須為 `https://servant-timeline-qa.vercel.app/api/background-reminders/dispatch`，先確認目標專案及網址，再開啟排程。以安全管理介面設定專用 VAPID 金鑰及獨立 HMAC secret（Vercel `BACKGROUND_REMINDER_DISPATCH_SECRET` 與 Vault `background_reminder_dispatch_secret` 同一環境內一致）；不得輸出值。未啟用正式提醒的環境保持旗標關閉。
 5. 獨立核准後啟用 pg_cron、pg_net；確認 Vault 可用及 queue 權限，建立名為 `background-task-reminders` 的 job（`10 seconds`，執行 `select background_reminder_private.queue_due_dispatch();`）。在明確授權的實機驗收範圍內才啟用旗標；驗證同一裝置原主畫面圖示、權限、報到、換堂、開關、登出、任務取消、服事結束、離線及前景/鎖屏重複提示、真實延遲與負載。通過後再擴大使用。
 6. 停用順序：關閉旗標並停止 job，必要時撤銷裝置。既有語音與報到不依賴本功能。保留去重資料，待審閱後依保存政策清理失效訂閱及 cron 歷史。不要擅自 drop extension 或刪除其他 job。
 

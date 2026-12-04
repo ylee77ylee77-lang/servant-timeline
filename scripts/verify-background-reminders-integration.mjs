@@ -133,23 +133,42 @@ try {
   // back. The only secret here is randomly generated in the disposable CI
   // process. Never print SQL, queued headers, or the test secret.
   const dispatchSecret = randomBytes(32).toString("hex");
-  const signedHeader = sql("begin;\n" +
-    "create schema if not exists vault;\n" +
-    "create extension if not exists supabase_vault with schema vault;\n" +
-    "create extension if not exists pg_net with schema extensions;\n" +
-    "do $$ begin " +
-    "if background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Missing vault secret must not queue'; end if; " +
-    "perform vault.create_secret('" + dispatchSecret + "','background_reminder_dispatch_secret'); " +
-    "if background_reminder_private.queue_due_dispatch_at('" + day + "T09:29:59+08:00') then raise exception 'Early queue forbidden'; end if; " +
-    "if not background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Expected due queue'; end if; " +
-    "if (select count(*) from net.http_request_queue) <> 1 then raise exception 'Expected exactly one queued request'; end if; " +
-    "end $$;\n" +
-    "select headers->>'Authorization' from net.http_request_queue where method='POST' and url='https://servant-timeline.vercel.app/api/background-reminders/dispatch';\n" +
-    "rollback;");
-  equal(signedHeader.includes(dispatchSecret), false, "No reusable secret in queued header");
-  equal(validDispatcherAuthorization(signedHeader, dispatchSecret, () => Date.parse(due)), true, "Postgres/Node signed dispatch interoperability");
-  equal(validDispatcherAuthorization(signedHeader, dispatchSecret, () => Date.parse(due) + 31_000), false, "Queued signature expires");
-  stages.push("real Vault and pg_net queue, short-lived signed authorization, rollback without HTTP");
+  const dispatchUrls = {
+    production: "https://servant-timeline.vercel.app/api/background-reminders/dispatch",
+    qa: "https://servant-timeline-qa.vercel.app/api/background-reminders/dispatch",
+  };
+  // Each transaction independently exercises the actual queue and rolls back
+  // before pg_net can send any request to either real domain.
+  for (const [environment, url] of Object.entries(dispatchUrls)) {
+    const signedHeader = sql("begin;\n" +
+      "create schema if not exists vault;\n" +
+      "create extension if not exists supabase_vault with schema vault;\n" +
+      "create extension if not exists pg_net with schema extensions;\n" +
+      "do $$ declare route_id uuid; bad_url text; begin " +
+      "if not background_reminder_private.should_dispatch('" + due + "') then raise exception 'Due fixture missing'; end if; " +
+      "if background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Missing config must not queue'; end if; " +
+      "route_id := vault.create_secret('" + url + "','background_reminder_dispatch_url'); " +
+      "if background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Missing secret must not queue'; end if; " +
+      "perform vault.update_secret(route_id,'https://example.invalid/api/background-reminders/dispatch','background_reminder_dispatch_url'); " +
+      "perform vault.create_secret('" + dispatchSecret + "','background_reminder_dispatch_secret'); " +
+      "foreach bad_url in array array['https://example.invalid/api/background-reminders/dispatch','http://servant-timeline-qa.vercel.app/api/background-reminders/dispatch','https://servant-timeline-qa.vercel.app/api/background-reminders/dispatch?x=1','https://servant-timeline-qa.vercel.app.evil.invalid/api/background-reminders/dispatch','https://servant-timeline.vercel.app@evil.invalid/api/background-reminders/dispatch'] loop " +
+      "perform vault.update_secret(route_id,bad_url,'background_reminder_dispatch_url'); " +
+      "if background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Unapproved URL must not queue'; end if; end loop; " +
+      "delete from vault.secrets where id=route_id; " +
+      "if background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Missing URL must not queue'; end if; " +
+      "perform vault.create_secret('" + url + "','background_reminder_dispatch_url'); " +
+      "if background_reminder_private.queue_due_dispatch_at('" + day + "T09:29:59+08:00') then raise exception 'Early queue forbidden'; end if; " +
+      "if not background_reminder_private.queue_due_dispatch_at('" + due + "') then raise exception 'Expected due queue'; end if; " +
+      "if (select count(*) from net.http_request_queue) <> 1 then raise exception 'Expected exactly one queued request'; end if; " +
+      "if not exists(select 1 from net.http_request_queue where method='POST' and url='" + url + "') then raise exception 'Wrong environment destination'; end if; " +
+      "end $$;\n" +
+      "select headers->>'Authorization' from net.http_request_queue where method='POST' and url='" + url + "';\n" +
+      "rollback;");
+    equal(signedHeader.includes(dispatchSecret), false, "No reusable secret in queued header");
+    equal(validDispatcherAuthorization(signedHeader, dispatchSecret, () => Date.parse(due)), true, environment + " Postgres/Node signed dispatch interoperability");
+    equal(validDispatcherAuthorization(signedHeader, dispatchSecret, () => Date.parse(due) + 31_000), false, "Queued signature expires");
+  }
+  stages.push("real Vault and pg_net queue for both explicit environments, missing/unapproved destination rejected, short-lived signed authorization, rollback without HTTP");
 
   const notifications = [];
   const handlers = new Map();
