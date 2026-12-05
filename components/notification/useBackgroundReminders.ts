@@ -6,17 +6,19 @@ import {
   getBackgroundDeviceConfig, getBackgroundPreviewConfig, startBackgroundPreviewTest,
   prepareBackgroundDevice, subscribeFromGesture,
   readReminderConsent, writeReminderConsent, nextReminderIntent, currentReminderIntent,
+  hasGrantedReminderConsent, notificationPermission, requestForegroundReminderPermission,
   revokeBackgroundDevice, syncBackgroundDevice,
   type PreparedReminder, type DeviceSyncStatus,
 } from "@/lib/notifications/background-device-client";
 
 type Input = {
   accessToken: string; userId: string; loaded: boolean; enabled: boolean;
+  onEnabledChange: (enabled: boolean) => void;
   serviceType: string; checkInId: string; allowPreview?: boolean; adminTestService?: string;
   allowRehearsal?: boolean; rehearsalMode?: boolean; rehearsalId?: string;
 };
 
-export function useBackgroundReminders({ accessToken, userId, loaded, enabled, serviceType, checkInId, allowPreview = false, adminTestService = "", allowRehearsal = false, rehearsalMode = false, rehearsalId = "" }: Input) {
+export function useBackgroundReminders({ accessToken, userId, loaded, enabled, onEnabledChange, serviceType, checkInId, allowPreview = false, adminTestService = "", allowRehearsal = false, rehearsalMode = false, rehearsalId = "" }: Input) {
   const [featureEnabled, setFeatureEnabled] = useState(false);
   const [formalEnabled, setFormalEnabled] = useState(false);
   const [adminTestEnabled, setAdminTestEnabled] = useState(false);
@@ -29,7 +31,44 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, s
   const [status, setStatus] = useState<DeviceSyncStatus | null>(null);
   const [revision, setRevision] = useState(0);
   const authorizationPending = useRef(false);
+  const [pending, setPending] = useState(false);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
+
+  const turnOff = useCallback((message = "震動提醒已關閉。") => {
+    const epoch = nextReminderIntent();
+    const hadConsent = readReminderConsent()?.userId === userId;
+    writeReminderConsent(userId, false);
+    onEnabledChange(false);
+    setTestMessage("");
+    setStatus({ message });
+    if (!isAppleMobile() && !hadConsent) return;
+    void revokeBackgroundDevice(accessToken).then(stopped => {
+      if (currentReminderIntent(epoch) && !stopped) setStatus({
+        message: "尚未確認停止通知，請重新檢查。", action: "retry",
+      });
+    });
+  }, [userId, accessToken, onEnabledChange]);
+
+  // Refresh after an OS notification setting change, on both platforms.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden || authorizationPending.current) return;
+      if (loaded && enabled && !hasGrantedReminderConsent(userId)) {
+        turnOff("未允許通知，請檢查手機通知設定。");
+      }
+      refresh();
+    };
+    window.addEventListener("online", onVisible);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("pageshow", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", onVisible);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("pageshow", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loaded, enabled, userId, turnOff, refresh]);
 
   useEffect(() => {
     if (!isAppleMobile()) return;
@@ -53,91 +92,109 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, s
           setStatus({ message: "請加入 iPhone 主畫面，從圖示開啟系統後允許通知。" });
           return;
         }
+        if (authorizationPending.current) return;
         const device = await prepareBackgroundDevice(key, userId);
-        if (!disposed) setPrepared(device);
+        if (disposed || authorizationPending.current) return;
+        // Clear stale subscriptions before exposing the switch's prepared device.
+        if (!hasGrantedReminderConsent(userId)) {
+          if (readReminderConsent()?.userId === userId) writeReminderConsent(userId, false);
+          const stopped = await revokeBackgroundDevice(accessToken);
+          if (disposed || authorizationPending.current) return;
+          if (!stopped) {
+            setPrepared(null);
+            setStatus({ message: "尚未確認停止通知，請重新檢查。", action: "retry" });
+            return;
+          }
+        }
+        setPrepared(device);
       } catch {
         if (!disposed) setStatus({ message: "背景提醒尚未完成連線，請重試。", action: "retry" });
       }
     }
     void prepare();
-    const onVisible = () => { if (!document.hidden) refresh(); };
-    window.addEventListener("online", refresh);
-    window.addEventListener("pageshow", onVisible);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      disposed = true;
-      window.removeEventListener("online", refresh);
-      window.removeEventListener("pageshow", onVisible);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    return () => { disposed = true; };
   }, [accessToken, userId, revision, refresh, allowPreview, allowRehearsal]);
 
   useEffect(() => {
-    if (!featureEnabled || !prepared || !loaded) return;
+    if (!featureEnabled || !prepared || !loaded || !enabled) return;
     let disposed = false;
     void syncBackgroundDevice({ prepared, accessToken, userId, enabled, serviceType, checkInId, previewMode, formalEnabled, adminTestEnabled, adminTestService, rehearsalEnabled, rehearsalMode, rehearsalId, isCurrent: () => !disposed })
-      .then(result => { if (!disposed) setStatus(result); })
+      .then(result => {
+        if (disposed || authorizationPending.current) return;
+        if (!hasGrantedReminderConsent(userId) || result.action === "authorize") {
+          turnOff("通知未啟用，請重新開啟震動提醒。");
+        } else setStatus(result);
+      })
       .catch(() => { if (!disposed) setStatus({ message: enabled
         ? "尚未完成背景提醒同步，請重試。" : "尚未確認停止背景提醒，請重試。", action: "retry" }); });
     return () => { disposed = true; };
-  }, [featureEnabled, prepared, accessToken, userId, loaded, enabled, serviceType, checkInId, previewMode, formalEnabled, adminTestEnabled, adminTestService, rehearsalEnabled, rehearsalMode, rehearsalId]);
+  }, [featureEnabled, prepared, accessToken, userId, loaded, enabled, serviceType, checkInId, previewMode, formalEnabled, adminTestEnabled, adminTestService, rehearsalEnabled, rehearsalMode, rehearsalId, turnOff]);
 
   const authorize = useCallback(() => {
-    if (!featureEnabled || !prepared || authorizationPending.current) return;
-    if (Notification.permission === "denied") {
-      setStatus({ message: "請在 iPhone「設定 → 通知」允許通知，再重新開啟系統。", action: "retry" });
+    if (!loaded || authorizationPending.current) return;
+    const apple = isAppleMobile();
+    if (apple && !isStandaloneReminderApp()) {
+      setStatus({ message: "請從主畫面 App 開啟。" });
+      return;
+    }
+    if (notificationPermission() === "denied") {
+      turnOff("未允許通知，請檢查手機通知設定。");
+      return;
+    }
+    if (apple && (!featureEnabled || !prepared || !canUseBackgroundPush())) {
+      setStatus({ message: "通知尚未就緒，請重新檢查。", action: "retry" });
+      return;
+    }
+    if (!apple && (typeof navigator.vibrate !== "function" || notificationPermission() === undefined)) {
+      setStatus({ message: "此裝置不支援震動提醒。" });
       return;
     }
     const epoch = nextReminderIntent();
     authorizationPending.current = true;
-    setStatus({ message: "正在啟用背景通知…" });
-    let request: Promise<PushSubscription>;
+    setPending(true);
+    setStatus({ message: "等待通知授權…" });
+    let request: Promise<PushSubscription | null>;
     try {
-      request = subscribeFromGesture(prepared);
+      // Call the browser API synchronously from this user gesture.
+      if (apple && prepared) request = subscribeFromGesture(prepared);
+      else request = requestForegroundReminderPermission().then(() => null);
     } catch {
       authorizationPending.current = false;
-      setStatus({ message: "無法啟用通知，請重試。", action: "authorize" });
+      setPending(false);
+      turnOff("無法啟用通知，請再試一次。");
       return;
     }
     void request.then(async sub => {
       if (!currentReminderIntent(epoch)) {
-        // The switch was turned off or the user signed out while iOS prompted.
-        await sub.unsubscribe().catch(() => false);
+        // Sign-out or switch-off invalidated this pending gesture.
+        if (sub) await sub.unsubscribe().catch(() => false);
+        return;
+      }
+      if (notificationPermission() !== "granted") {
+        if (sub) await sub.unsubscribe().catch(() => false);
+        turnOff("未允許通知，震動提醒未開啟。");
         return;
       }
       if (!writeReminderConsent(userId, true)) {
-        await sub.unsubscribe().catch(() => false);
-        setStatus({ message: "無法儲存裝置同意狀態，請重試。", action: "authorize" });
+        if (sub) await sub.unsubscribe().catch(() => false);
+        turnOff("無法儲存通知設定，請再試一次。");
         return;
       }
-      // Fresh preparation/sync will read the actual current checked-in hall.
+      onEnabledChange(true);
+      setStatus({ message: apple ? "通知已允許。" : "任務到點震動（僅前景）。" });
       refresh();
     }).catch(() => {
-      if (currentReminderIntent(epoch)) setStatus({
-        message: "尚未允許背景通知，請重新啟用或檢查 iPhone 通知設定。", action: "authorize",
-      });
-    }).finally(() => { authorizationPending.current = false; });
-  }, [featureEnabled, prepared, userId, refresh]);
+      if (currentReminderIntent(epoch)) turnOff("未允許通知，震動提醒未開啟。");
+    }).finally(() => {
+      authorizationPending.current = false;
+      setPending(false);
+    });
+  }, [loaded, featureEnabled, prepared, userId, refresh, onEnabledChange, turnOff]);
 
   const onPreferenceChange = useCallback((next: boolean) => {
-    if (next) {
-      if (featureEnabled) authorize();
-    } else {
-      const epoch = nextReminderIntent();
-      // Turning off must clear any prior consent even if the server is now
-      // temporarily unavailable or the feature flag has been disabled.
-      if (!featureEnabled && readReminderConsent()?.userId !== userId) return;
-      writeReminderConsent(userId, false);
-      setTestMessage("");
-      setStatus({ message: "正在停止背景提醒…" });
-      // The same device operation queue handles both registration and revoke.
-      void revokeBackgroundDevice(accessToken).then(stopped => {
-        if (!currentReminderIntent(epoch)) return;
-        setStatus(stopped ? { message: "背景震動提醒已關閉。" }
-          : { message: "尚未確認停止背景提醒，請重新連線後重試。", action: "retry" });
-      });
-    }
-  }, [featureEnabled, authorize, userId, accessToken]);
+    if (next) authorize();
+    else turnOff();
+  }, [authorize, turnOff]);
 
   const runPreview = useCallback(async () => {
     if (!previewMode || !enabled || !prepared || testInFlight.current) return;
@@ -162,8 +219,8 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, s
       start: runPreview,
     } : undefined,
     adminTimelineTestEnabled: adminTestEnabled,
-    status: featureEnabled ? status : null,
-    authorize,
+    status,
+    authorizationPending: pending,
     refresh,
     onPreferenceChange,
   };

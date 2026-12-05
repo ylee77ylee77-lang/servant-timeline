@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { nextReminderIntent, currentReminderIntent } from "../lib/notifications/background-device-client.ts";
+import { nextReminderIntent, currentReminderIntent, mayRestoreVibrationPreference } from "../lib/notifications/background-device-client.ts";
 
 test("switch-off and sign-out invalidate pending authorization", () => {
   const first = nextReminderIntent();
@@ -30,4 +30,36 @@ test("formal root PWA is separate from the test PWA and prompts only on direct u
   assert.match(auth, /stopBackgroundRemindersOnSignOut\(session\?\.access_token\)/);
   assert.doesNotMatch(client, /localStorage\.setItem\([^,]+,\s*(?:sub|.*endpoint|.*accessToken)/);
   assert.doesNotMatch(hook, /Notification\.requestPermission/);
+});
+
+test("saved vibration preferences require same-account consent and granted OS permission", () => {
+  const consent = { userId: "owner", enabled: true };
+  assert.equal(mayRestoreVibrationPreference(undefined, consent, "owner", "granted"), false);
+  assert.equal(mayRestoreVibrationPreference(false, consent, "owner", "granted"), false);
+  assert.equal(mayRestoreVibrationPreference(true, null, "owner", "granted"), false);
+  assert.equal(mayRestoreVibrationPreference(true, consent, "other", "granted"), false);
+  assert.equal(mayRestoreVibrationPreference(true, { ...consent, enabled: false }, "owner", "granted"), false);
+  for (const permission of ["default", "denied", undefined] as const) {
+    assert.equal(mayRestoreVibrationPreference(true, consent, "owner", permission), false);
+  }
+  assert.equal(mayRestoreVibrationPreference(true, consent, "owner", "granted"), true);
+});
+
+test("the one switch commits ON only after permission and persisted consent", () => {
+  const page = fs.readFileSync("app/page.tsx", "utf8");
+  const hook = fs.readFileSync("components/notification/useBackgroundReminders.ts", "utf8");
+  const ui = fs.readFileSync("components/profile/PersonalPreferencesCards.tsx", "utf8");
+  assert.match(page, /vibrationReminderEnabled: false,/);
+  assert.match(page, /restoreVibrationPreference\(parsed\.vibrationReminderEnabled, session\.user\.id\)/);
+  const authorize = hook.slice(hook.indexOf("const authorize = useCallback"), hook.indexOf("const onPreferenceChange"));
+  const granted = authorize.indexOf('notificationPermission() !== "granted"');
+  const consent = authorize.indexOf("writeReminderConsent(userId, true)");
+  const enable = authorize.indexOf("onEnabledChange(true)");
+  assert.ok(granted >= 0 && consent > granted && enable > consent);
+  assert.match(authorize, /currentReminderIntent\(epoch\)/);
+  assert.match(authorize, /未允許通知，震動提醒未開啟/);
+  assert.match(ui, /disabled=\{backgroundVibrationPending\}/);
+  assert.doesNotMatch(ui, /啟用背景通知|onAuthorizeBackgroundVibration/);
+  assert.match(hook, /!hasGrantedReminderConsent\(userId\)/);
+  assert.match(hook, /onEnabledChange\(false\)/);
 });

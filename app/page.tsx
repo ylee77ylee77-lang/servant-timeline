@@ -39,7 +39,7 @@ import { AvatarSettingsCard } from '@/components/profile/AvatarSettingsCard';
 import { SystemAvatar } from '@/components/profile/SystemAvatar';
 import { PersonalPreferencesCards } from '@/components/profile/PersonalPreferencesCards';
 import { useBackgroundReminders } from '@/components/notification/useBackgroundReminders';
-import { isAppleMobile } from '@/lib/notifications/background-device-client';
+import { isAppleMobile, restoreVibrationPreference } from '@/lib/notifications/background-device-client';
 import { AdminVoiceTestCard } from '@/components/voice/AdminVoiceTestCard';
 import { useServiceRehearsal } from '@/components/service/useServiceRehearsal';
 import { RehearsalCheckInView, RehearsalTimelineView } from '@/components/service/RehearsalViews';
@@ -509,7 +509,7 @@ export default function App() {
     name: "",
     role: "總招",
     voiceReminderEnabled: true,
-    vibrationReminderEnabled: true,
+    vibrationReminderEnabled: false,
     reminderPre5Enabled: true,
     reminderNowEnabled: true,
     reminderLeadMinutes: DEFAULT_REMINDER_LEAD_MINUTES,
@@ -518,9 +518,13 @@ export default function App() {
     voiceProfile: "zephyr" as "zephyr" | "iapetus"
   });
 
+  const setVibrationPreference = useCallback((enabled: boolean) => {
+    setPersonalSettings(prev => ({ ...prev, vibrationReminderEnabled: enabled }));
+  }, []);
   const backgroundReminder = useBackgroundReminders({
     accessToken: session.access_token, userId: session.user.id,
     loaded: personalSettingsLoaded, enabled: personalSettings.vibrationReminderEnabled,
+    onEnabledChange: setVibrationPreference,
     allowPreview: isAdmin,
     allowRehearsal: isAdmin || isCoordinator,
     rehearsalMode,
@@ -547,7 +551,7 @@ export default function App() {
             : parsed.role === "副總召"
               ? "副總招"
               : (parsed.role || "總招"),
-          vibrationReminderEnabled: parsed.vibrationReminderEnabled !== false,
+          vibrationReminderEnabled: restoreVibrationPreference(parsed.vibrationReminderEnabled, session.user.id),
           reminderLeadMinutes: lead.minutes,
           reminderLeadSeconds: lead.seconds,
           voiceDetailLevel: parsed.voiceDetailLevel || "standard",
@@ -559,7 +563,7 @@ export default function App() {
     } finally {
       setPersonalSettingsLoaded(true);
     }
-  }, [authDisplayName]);
+  }, [authDisplayName, session.user.id]);
 
   // Apply saved preferences after they have been loaded, not the defaults on
   // the first render. Persist each real change without extra API requests.
@@ -689,10 +693,15 @@ export default function App() {
   }, [restorePersistentCheckin, isCoordinator, isAdmin]);
 
   const updatePersonalSettings = (patch: Partial<typeof personalSettings>) => {
-    setPersonalSettings(prev => ({ ...prev, ...patch }));
     if (typeof patch.vibrationReminderEnabled === "boolean") {
+      // The notification hook commits ON only after permission and consent.
       backgroundReminder.onPreferenceChange(patch.vibrationReminderEnabled);
+      const remaining = { ...patch };
+      delete remaining.vibrationReminderEnabled;
+      patch = remaining;
+      if (Object.keys(patch).length === 0) return;
     }
+    setPersonalSettings(prev => ({ ...prev, ...patch }));
     if (typeof patch.voiceReminderEnabled !== "boolean") return;
     if (rehearsalMode) {
       applyRehearsalVoicePreference(patch.voiceReminderEnabled);
@@ -5473,10 +5482,10 @@ export default function App() {
         {isAdmin && backgroundReminder.adminTimelineTestEnabled && personalSettings.vibrationReminderEnabled && backgroundReminder.status && (
           <p role="status" className="mb-3 text-xs font-medium text-[#7B7B74]">
             {backgroundReminder.status.message}
-            {backgroundReminder.status.action && (
+            {backgroundReminder.status.action === "retry" && (
               <button type="button" className="ml-2 font-bold text-[#6D55A3] underline"
-                onClick={backgroundReminder.status.action === "authorize" ? backgroundReminder.authorize : backgroundReminder.refresh}>
-                {backgroundReminder.status.action === "authorize" ? "允許通知" : "重新檢查"}
+                onClick={backgroundReminder.refresh}>
+                重新檢查
               </button>
             )}
           </p>
@@ -6155,7 +6164,7 @@ export default function App() {
           settings={personalSettings}
           onChange={updatePersonalSettings}
           backgroundVibrationStatus={backgroundReminder.status}
-          onAuthorizeBackgroundVibration={backgroundReminder.authorize}
+          backgroundVibrationPending={backgroundReminder.authorizationPending}
           onRetryBackgroundVibration={backgroundReminder.refresh}
           backgroundVibrationTest={backgroundReminder.previewTest}
           isVoiceEnabled={isVoiceEnabled}

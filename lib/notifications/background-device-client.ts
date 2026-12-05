@@ -48,6 +48,31 @@ export function hasReminderConsent(userId: string) {
   return consent?.userId === userId && consent.enabled;
 }
 
+/** A legacy preference alone is not consent. Check this account and OS permission. */
+export function mayRestoreVibrationPreference(saved: unknown, consent: Consent | null, userId: string, permission: NotificationPermission | undefined) {
+  return saved === true && consent?.userId === userId && consent.enabled === true && permission === "granted";
+}
+
+export function notificationPermission(): NotificationPermission | undefined {
+  return typeof Notification === "undefined" ? undefined : Notification.permission;
+}
+
+export function hasGrantedReminderConsent(userId: string) {
+  return mayRestoreVibrationPreference(true, readReminderConsent(), userId, notificationPermission());
+}
+
+export function restoreVibrationPreference(saved: unknown, userId: string) {
+  return mayRestoreVibrationPreference(saved, readReminderConsent(), userId, notificationPermission());
+}
+
+/** Android foreground-only fallback, until its server push allowlist is verified.
+ * Call directly from the switch, never from an effect or network continuation.
+ */
+export function requestForegroundReminderPermission(): Promise<NotificationPermission> {
+  return typeof Notification !== "undefined" && typeof Notification.requestPermission === "function"
+    ? Notification.requestPermission() : Promise.resolve("denied");
+}
+
 function clearReminderConsent() {
   try { window.localStorage.removeItem(CONSENT_KEY); } catch { /* best effort */ }
 }

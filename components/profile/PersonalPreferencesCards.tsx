@@ -28,7 +28,7 @@ type PersonalPreferencesCardsProps = {
   expandedPanel: SettingsPanel | null;
   onToggle: (panel: SettingsPanel) => void;
   backgroundVibrationStatus?: DeviceSyncStatus | null;
-  onAuthorizeBackgroundVibration?: () => void;
+  backgroundVibrationPending?: boolean;
   onRetryBackgroundVibration?: () => void;
   backgroundVibrationTest?: { pending: boolean; available: boolean; message: string; start: () => void };
 };
@@ -72,10 +72,11 @@ type PreferenceSwitchProps = {
   checked: boolean;
   onToggle: () => void;
   nativeHaptics?: boolean;
+  disabled?: boolean;
 };
 
 /** Preserve the existing switch visuals; direct native touch provides iOS haptic feedback. */
-function PreferenceSwitch({ label, description, controls, checked, onToggle, nativeHaptics = false }: PreferenceSwitchProps) {
+function PreferenceSwitch({ label, description, controls, checked, onToggle, nativeHaptics = false, disabled = false }: PreferenceSwitchProps) {
   if (nativeHaptics) {
     return (
       <label className="relative inline-flex h-11 w-12 shrink-0 cursor-pointer items-center rounded-xl focus-within:outline-none focus-within:ring-2 focus-within:ring-[#6D55A3] focus-within:ring-offset-2">
@@ -83,11 +84,14 @@ function PreferenceSwitch({ label, description, controls, checked, onToggle, nat
           type="checkbox"
           {...{ switch: "" }}
           checked={checked}
+          disabled={disabled}
           aria-label={label}
+          aria-busy={disabled || undefined}
           onChange={(event) => {
             // iOS 26.5+ requires a direct tap on the real switch; scripted .click() no longer vibrates.
             // Other browsers keep their normal Web Vibration API activation preview.
-            if (event.currentTarget.checked && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            if (event.currentTarget.checked && typeof navigator !== "undefined" && typeof navigator.vibrate === "function"
+                && typeof Notification !== "undefined" && Notification.permission === "granted") {
               try {
                 navigator.vibrate(150);
               } catch {
@@ -114,6 +118,7 @@ function PreferenceSwitch({ label, description, controls, checked, onToggle, nat
       role="switch"
       aria-label={label}
       aria-checked={checked}
+      disabled={disabled}
       aria-controls={controls}
       aria-expanded={controls ? checked : undefined}
       onClick={onToggle}
@@ -144,7 +149,7 @@ export function PersonalPreferencesCards({
   expandedPanel,
   onToggle,
   backgroundVibrationStatus,
-  onAuthorizeBackgroundVibration,
+  backgroundVibrationPending,
   onRetryBackgroundVibration,
   backgroundVibrationTest,
 }: PersonalPreferencesCardsProps) {
@@ -201,24 +206,25 @@ export function PersonalPreferencesCards({
           <div className="flex min-h-14 items-center justify-between gap-3 rounded-2xl border border-[#E6EAF0] bg-white p-3.5">
             <span className="min-w-0">
               <span className="block text-sm font-black text-[#1F2937]">震動提醒</span>
-              <span className="mt-0.5 block text-[11px] font-medium leading-4 text-[#7B7B74]">
+              <span role="status" className="mt-0.5 block text-[11px] font-medium leading-4 text-[#7B7B74]">
                 {backgroundVibrationStatus?.message ?? (vibrationCapability === "ios-switch"
-                  ? "iPhone 點選開關可有觸覺回饋；任務到點自動震動需使用系統通知或原生 App。"
+                  ? "允許通知後，任務到點提醒。"
                   : vibrationCapability === "none"
-                    ? "此瀏覽器不支援任務到點的網頁震動。"
-                    : "進入下一個任務區塊時震動提醒。")}
+                    ? "此裝置不支援震動提醒。"
+                    : "任務到點震動（僅前景）。")}
               </span>
-              {backgroundVibrationStatus?.action && (settings.vibrationReminderEnabled || backgroundVibrationStatus.action === "retry") && (
+              {backgroundVibrationStatus?.action === "retry" && (
                 <button type="button"
-                  onClick={backgroundVibrationStatus.action === "authorize" ? onAuthorizeBackgroundVibration : onRetryBackgroundVibration}
+                  onClick={onRetryBackgroundVibration}
                   className="mt-1 min-h-8 text-[11px] font-bold text-[#6D55A3] underline">
-                  {backgroundVibrationStatus.action === "authorize" ? "啟用背景通知" : "重新檢查"}
+                  重新檢查
                 </button>
               )}
             </span>
             <PreferenceSwitch
               label="震動提醒"
               nativeHaptics
+              disabled={backgroundVibrationPending}
               checked={settings.vibrationReminderEnabled}
               onToggle={() => onChange({ vibrationReminderEnabled: !settings.vibrationReminderEnabled })}
             />
