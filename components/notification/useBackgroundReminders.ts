@@ -31,32 +31,66 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
   const [status, setStatus] = useState<DeviceSyncStatus | null>(null);
   const [revision, setRevision] = useState(0);
   const authorizationPending = useRef(false);
+  const preparationInFlight = useRef(false);
+  const stopInFlight = useRef(false);
+  const stopFailed = useRef(false);
   const [pending, setPending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
 
   const turnOff = useCallback((message = "震動提醒已關閉。") => {
+    if (stopInFlight.current) return;
     const epoch = nextReminderIntent();
     const hadConsent = readReminderConsent()?.userId === userId;
     writeReminderConsent(userId, false);
     onEnabledChange(false);
     setTestMessage("");
     setStatus({ message });
-    if (!isAppleMobile() && !hadConsent) return;
-    void revokeBackgroundDevice(accessToken).then(stopped => {
-      if (currentReminderIntent(epoch) && !stopped) setStatus({
+    if (!isAppleMobile() && !hadConsent && !stopFailed.current) return;
+    stopInFlight.current = true;
+    stopFailed.current = false;
+    setStopping(true);
+    void revokeBackgroundDevice(accessToken).catch(() => false).then(stopped => {
+      if (!currentReminderIntent(epoch)) return;
+      stopFailed.current = !stopped;
+      if (!stopped) setStatus({
         message: "尚未確認停止通知，請重新檢查。", action: "retry",
       });
+    }).finally(() => {
+      stopInFlight.current = false;
+      setStopping(false);
     });
   }, [userId, accessToken, onEnabledChange]);
+
+  const retry = useCallback(() => {
+    if (stopFailed.current) turnOff();
+    else refresh();
+  }, [turnOff, refresh]);
+
+  // A legacy saved OFF preference may still have consent from an older version.
+  // Clean that up even when the push feature is disabled or unavailable.
+  useEffect(() => {
+    if (!loaded || enabled) return;
+    let disposed = false;
+    void Promise.resolve().then(() => {
+      const consent = readReminderConsent();
+      if (disposed || authorizationPending.current || consent?.userId !== userId || !consent.enabled) return;
+      turnOff(notificationPermission() === "granted"
+        ? "震動提醒已關閉。" : "未允許通知，請檢查手機通知設定。");
+    });
+    return () => { disposed = true; };
+  }, [loaded, enabled, userId, turnOff]);
 
   // Refresh after an OS notification setting change, on both platforms.
   useEffect(() => {
     const onVisible = () => {
-      if (document.hidden || authorizationPending.current) return;
+      if (document.hidden || authorizationPending.current || stopInFlight.current) return;
       if (loaded && enabled && !hasGrantedReminderConsent(userId)) {
         turnOff("未允許通知，請檢查手機通知設定。");
+        return;
       }
-      refresh();
+      if (stopFailed.current) turnOff();
+      else if (!preparationInFlight.current) refresh();
     };
     window.addEventListener("online", onVisible);
     window.addEventListener("focus", onVisible);
@@ -73,6 +107,7 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
   useEffect(() => {
     if (!isAppleMobile()) return;
     let disposed = false;
+    preparationInFlight.current = true;
     async function prepare() {
       try {
         const formalKey = await getBackgroundDeviceConfig(accessToken);
@@ -86,7 +121,11 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
         setAdminTestEnabled(Boolean(adminTestKey));
         setRehearsalEnabled(Boolean(rehearsalKey));
         setFeatureEnabled(Boolean(key));
-        if (!key) { setPrepared(null); setStatus(null); return; }
+        if (!key) {
+          setPrepared(null);
+          if (!stopFailed.current && !stopInFlight.current) setStatus({ message: "此環境尚未開放任務通知。" });
+          return;
+        }
         if (!isStandaloneReminderApp() || !canUseBackgroundPush()) {
           setPrepared(null);
           setStatus({ message: "請加入 iPhone 主畫面，從圖示開啟系統後允許通知。" });
@@ -108,11 +147,19 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
         }
         setPrepared(device);
       } catch {
-        if (!disposed) setStatus({ message: "背景提醒尚未完成連線，請重試。", action: "retry" });
+        if (!disposed) {
+          setPrepared(null);
+          setStatus({ message: "通知尚未就緒，請重新檢查。", action: "retry" });
+        }
+      } finally {
+        if (!disposed) preparationInFlight.current = false;
       }
     }
     void prepare();
-    return () => { disposed = true; };
+    return () => {
+      disposed = true;
+      preparationInFlight.current = false;
+    };
   }, [accessToken, userId, revision, refresh, allowPreview, allowRehearsal]);
 
   useEffect(() => {
@@ -131,7 +178,11 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
   }, [featureEnabled, prepared, accessToken, userId, loaded, enabled, serviceType, checkInId, previewMode, formalEnabled, adminTestEnabled, adminTestService, rehearsalEnabled, rehearsalMode, rehearsalId, turnOff]);
 
   const authorize = useCallback(() => {
-    if (!loaded || authorizationPending.current) return;
+    if (!loaded || authorizationPending.current || stopInFlight.current) return;
+    if (stopFailed.current) {
+      setStatus({ message: "尚未確認停止通知，請重新檢查。", action: "retry" });
+      return;
+    }
     const apple = isAppleMobile();
     if (apple && !isStandaloneReminderApp()) {
       setStatus({ message: "請從主畫面 App 開啟。" });
@@ -141,7 +192,7 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
       turnOff("未允許通知，請檢查手機通知設定。");
       return;
     }
-    if (apple && (!featureEnabled || !prepared || !canUseBackgroundPush())) {
+    if (apple && (preparationInFlight.current || !featureEnabled || !prepared || !canUseBackgroundPush())) {
       setStatus({ message: "通知尚未就緒，請重新檢查。", action: "retry" });
       return;
     }
@@ -220,8 +271,8 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
     } : undefined,
     adminTimelineTestEnabled: adminTestEnabled,
     status,
-    authorizationPending: pending,
-    refresh,
+    authorizationPending: pending || stopping,
+    refresh: retry,
     onPreferenceChange,
   };
 }

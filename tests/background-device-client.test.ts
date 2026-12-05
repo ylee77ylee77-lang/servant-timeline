@@ -63,3 +63,16 @@ test("the one switch commits ON only after permission and persisted consent", ()
   assert.match(hook, /!hasGrantedReminderConsent\(userId\)/);
   assert.match(hook, /onEnabledChange\(false\)/);
 });
+
+test("authorization cannot race preparation or an in-flight unsubscribe", () => {
+  const hook = fs.readFileSync("components/notification/useBackgroundReminders.ts", "utf8");
+  const authorize = hook.slice(hook.indexOf("const authorize = useCallback"), hook.indexOf("const onPreferenceChange"));
+  assert.match(authorize, /authorizationPending\.current \|\| stopInFlight\.current/);
+  assert.match(authorize, /preparationInFlight\.current \|\| !featureEnabled/);
+  assert.match(authorize, /if \(stopFailed\.current\)/);
+  assert.match(hook, /authorizationPending: pending \|\| stopping/);
+  assert.match(hook, /if \(!loaded \|\| enabled\) return;/);
+  assert.match(hook, /if \(disposed \|\| authorizationPending\.current\) return;/);
+  assert.match(hook, /if \(stopFailed\.current\) turnOff\(\)/);
+  assert.match(hook, /stopInFlight\.current = false/);
+});

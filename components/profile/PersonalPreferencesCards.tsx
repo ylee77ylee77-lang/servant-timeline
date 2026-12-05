@@ -208,7 +208,7 @@ export function PersonalPreferencesCards({
               <span className="block text-sm font-black text-[#1F2937]">震動提醒</span>
               <span role="status" className="mt-0.5 block text-[11px] font-medium leading-4 text-[#7B7B74]">
                 {backgroundVibrationStatus?.message ?? (vibrationCapability === "ios-switch"
-                  ? "允許通知後，任務到點提醒。"
+                  ? "任務到點需透過系統通知；震動依手機設定。"
                   : vibrationCapability === "none"
                     ? "此裝置不支援震動提醒。"
                     : "任務到點震動（僅前景）。")}
