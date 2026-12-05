@@ -40,9 +40,26 @@ export function getVerifiedSessionId(authorization: string | null, userId: strin
   }
 }
 
-export function isApplePushEndpoint(endpoint: unknown): endpoint is string {
+function canonicalEndpoint(endpoint: unknown): endpoint is string {
+  // Exclude controls and whitespace before matching the exact provider path.
+  // In JavaScript, $ can also match immediately before a final newline.
   return typeof endpoint === "string" && endpoint.length <= 2048
+    && !/[^\x21-\x7e]/.test(endpoint);
+}
+
+export function isApplePushEndpoint(endpoint: unknown): endpoint is string {
+  return canonicalEndpoint(endpoint)
     && /^https:\/\/web\.push\.apple\.com\/[A-Za-z0-9_-]+$/.test(endpoint);
+}
+
+/** Only the documented Chrome FCM Web Push path; no other Google URLs. */
+export function isFcmPushEndpoint(endpoint: unknown): endpoint is string {
+  return canonicalEndpoint(endpoint)
+    && /^https:\/\/fcm\.googleapis\.com\/fcm\/send\/[A-Za-z0-9_:-]+$/.test(endpoint);
+}
+
+export function isAllowedPushEndpoint(endpoint: unknown, allowFcm = false): endpoint is string {
+  return isApplePushEndpoint(endpoint) || (allowFcm && isFcmPushEndpoint(endpoint));
 }
 
 function decodeExactKey(value: unknown, bytes: number): Buffer | null {
@@ -62,12 +79,17 @@ function validPublicPoint(value: unknown) {
   }
 }
 
-export function parseAppleSubscription(value: unknown): AppleSubscription | null {
+export function parsePushSubscription(value: unknown, allowFcm = false): AppleSubscription | null {
   if (!value || typeof value !== "object") return null;
   const item = value as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
-  if (!isApplePushEndpoint(item.endpoint) || !validPublicPoint(item.keys?.p256dh)
+  if (!isAllowedPushEndpoint(item.endpoint, allowFcm) || !validPublicPoint(item.keys?.p256dh)
       || !decodeExactKey(item.keys?.auth, 16)) return null;
   return { endpoint: item.endpoint, keys: { p256dh: item.keys!.p256dh as string, auth: item.keys!.auth as string } };
+}
+
+// Preserve the existing Apple-only callers, including the production API.
+export function parseAppleSubscription(value: unknown): AppleSubscription | null {
+  return parsePushSubscription(value);
 }
 
 export function validVapidKeys(keys: PushKeys) {
@@ -132,8 +154,9 @@ export async function sendBackgroundPush(
   keys: PushKeys,
   fetcher: typeof fetch = fetch,
   now: () => number = Date.now,
+  allowFcm = false,
 ): Promise<{ status: number }> {
-  const checked = parseAppleSubscription(subscription);
+  const checked = parsePushSubscription(subscription, allowFcm);
   if (!checked || !validVapidKeys(keys)) throw new Error("Invalid push configuration");
   const due = Date.parse(cue.scheduled_at);
   const age = now() - due;

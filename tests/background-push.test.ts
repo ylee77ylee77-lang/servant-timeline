@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createECDH, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { isApplePushEndpoint, parseAppleSubscription, makeReminderPayload, sendBackgroundPush, validDispatcherAuthorization, validVapidKeys } from "../lib/notifications/background-push.ts";
+import { isApplePushEndpoint, isFcmPushEndpoint, isAllowedPushEndpoint, parseAppleSubscription, parsePushSubscription, makeReminderPayload, sendBackgroundPush, validDispatcherAuthorization, validVapidKeys } from "../lib/notifications/background-push.ts";
 import { dispatchBackgroundReminders, type Taken } from "../lib/notifications/dispatch-reminders.ts";
 
 const pair = () => {
@@ -115,4 +115,54 @@ test("short-lived dispatch signature fails closed and routes do not take user-co
   assert.doesNotMatch(route, /request\.json|request\.text|p_at:/);
   assert.match(config, /process\.env\.VERCEL_ENV === "production"/);
   assert.match(config, /ENABLE_BACKGROUND_TASK_REMINDERS !== "true"/);
+});
+
+test("FCM requires explicit opt-in and rejects noncanonical or unrelated endpoints", () => {
+  const endpoint = "https://fcm.googleapis.com/fcm/send/fixture:APA91-token_1";
+  const android = { ...subscription, endpoint };
+  assert.equal(isFcmPushEndpoint(endpoint), true);
+  assert.equal(isApplePushEndpoint(endpoint), false);
+  assert.equal(isAllowedPushEndpoint(endpoint), false);
+  assert.equal(parseAppleSubscription(android), null);
+  assert.equal(parsePushSubscription(android), null);
+  assert.deepEqual(parsePushSubscription(android, true), android);
+  assert.deepEqual(parsePushSubscription(subscription, true), subscription);
+  assert.equal(parsePushSubscription({ ...android, keys: { ...android.keys, p256dh: "A".repeat(87) } }, true), null);
+  for (const bad of [
+    "http://fcm.googleapis.com/fcm/send/token",
+    "https://fcm.googleapis.com.evil.invalid/fcm/send/token",
+    "https://fcm.googleapis.com@evil.invalid/fcm/send/token",
+    "https://user@fcm.googleapis.com/fcm/send/token",
+    "https://fcm.googleapis.com:443/fcm/send/token",
+    "https://fcm.googleapis.com/fcm/send/",
+    "https://fcm.googleapis.com/fcm/send/a/b",
+    "https://fcm.googleapis.com/fcm/send/a%2Fb",
+    "https://fcm.googleapis.com/fcm/send/a?b=c",
+    "https://fcm.googleapis.com/fcm/send/a#b",
+    "https://fcm.googleapis.com/fcm/send/a\n",
+    "https://fcm.googleapis.com/fcm/send/" + "x".repeat(2048),
+    "https://web.push.apple.com/test\n",
+    "https://fcm.googleapis.com/v1/projects/test/messages:send",
+  ]) assert.equal(isAllowedPushEndpoint(bad, true), false, "Rejected endpoint");
+});
+
+test("opt-in FCM uses the same encrypted VAPID transport; default and bad URL make no request", async () => {
+  const android = { ...subscription, endpoint: "https://fcm.googleapis.com/fcm/send/fixture:APA91-test" };
+  let calls = 0;
+  const fetcher: typeof fetch = async (url, options) => {
+    calls++;
+    assert.equal(url, android.endpoint);
+    assert.equal(options?.redirect, "error");
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get("content-encoding"), "aes128gcm");
+    assert.match(headers.get("authorization") ?? "", /^vapid /);
+    const body = Buffer.from(options?.body as Uint8Array);
+    assert.ok(!body.includes(Buffer.from("主一堂")));
+    return new Response(null, { status: 201 });
+  };
+  await assert.rejects(sendBackgroundPush(android, cue, keys, fetcher, () => due), /Invalid push configuration/);
+  await assert.rejects(sendBackgroundPush({ ...android, endpoint: android.endpoint + "?redirect=x" }, cue, keys, fetcher, () => due, true), /Invalid push configuration/);
+  assert.equal(calls, 0);
+  assert.equal((await sendBackgroundPush(android, cue, keys, fetcher, () => due, true)).status, 201);
+  assert.equal(calls, 1);
 });

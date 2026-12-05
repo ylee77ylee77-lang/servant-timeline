@@ -1,6 +1,6 @@
 /**
  * CI-only, disposable local Supabase integration. No deployed credentials,
- * actual worship records, or Apple network requests. Tests the same REST RPCs
+ * actual worship records, or Apple/FCM network requests. Tests the same REST RPCs
  * and encryption/worker implementation used in production.
  */
 import assert from "node:assert/strict";
@@ -56,7 +56,9 @@ const third = day + "T09:32:05+08:00";
 const service = randomUUID();
 const assignment = randomUUID();
 const checkIn = randomUUID();
-const endpoint = "https://web.push.apple.com/ci-fixture-" + randomUUID();
+// FCM exercises the same Auth/REST/worker path as Apple. All transports
+// below are mocks; legacy Apple SQL tests remain unchanged.
+const endpoint = "https://fcm.googleapis.com/fcm/send/ci-fixture:" + randomUUID();
 const receiver = createECDH("prime256v1");
 receiver.generateKeys();
 const auth = randomBytes(16);
@@ -115,6 +117,11 @@ try {
     p_user_id: userId, p_session_id: sessionId, p_service_type: "主一堂",
     p_endpoint: endpointOverride, p_p256dh: subscription.keys.p256dh, p_auth_secret: subscription.keys.auth, p_at: at,
   });
+  for (const invalid of [
+    "https://fcm.googleapis.com.evil.invalid/fcm/send/test",
+    "https://fcm.googleapis.com/fcm/send/test?x=1",
+    "https://fcm.googleapis.com/fcm/send/test\n",
+  ]) equal((await register(opted, invalid)).length, 0, "Unsafe registration rejected");
   const registered = await register(opted);
   equal(registered.length, 1, "REST registration");
   const device = registered[0].device_id;
@@ -193,7 +200,7 @@ try {
     }),
   });
   const sender = (at) => (sub, cue) => sendBackgroundPush(sub, cue, keys, async (url, options) => {
-    equal(url, endpoint, "Apple endpoint");
+    equal(url, endpoint, "FCM fixture endpoint");
     equal(options.redirect, "error", "Redirect protection");
     const headers = new Headers(options.headers);
     equal(headers.get("content-encoding"), "aes128gcm", "Encryption encoding");
@@ -207,7 +214,7 @@ try {
     equal(payload.service, "主一堂", "Encrypted service");
     await push(decrypted);
     return new Response(null, { status: 201 });
-  }, () => Date.parse(at));
+  }, () => Date.parse(at), true);
 
   // Two independent dispatchers race for the same scheduled task. Only one
   // may obtain the database's atomic take and generate a visible notification.
@@ -285,7 +292,7 @@ try {
     equal(payload.service,"六晚崇","Selected timeline");
     await push(decrypted);
     return new Response(null,{status:201});
-  },()=>Date.parse(testDue));
+  },()=>Date.parse(testDue),true);
   const testPair=await Promise.all([
     dispatchBackgroundReminders(testStore(testDue),testSender),
     dispatchBackgroundReminders(testStore(testDue),testSender),
@@ -348,7 +355,9 @@ try {
   const blocks=[...new Set(practiceState.nodes.map(n=>Date.parse(n.dueAt)))].sort((a,b)=>a-b);
   equal(blocks.length,3,"Template time blocks grouped");
   const at=(block,seconds)=>new Date(block+seconds*1000).toISOString();
-  const makeEndpoint=()=>endpoint+"-rehearsal-"+randomUUID();
+  let fixtureIndex=0;
+  const makeEndpoint=()=> (++fixtureIndex % 2 === 0
+    ? "https://web.push.apple.com/ci-fixture-" : endpoint+"-rehearsal-")+randomUUID();
   const practiceEndpoints=[makeEndpoint(),makeEndpoint()];
   const allowedEndpoints=new Set(practiceEndpoints);
   const regArgs=(ep,asAdmin=false)=>({
@@ -382,7 +391,7 @@ try {
     seenPracticeEndpoints.set(key,true);
     await push(decrypted);
     return new Response(null,{status:201});
-  },()=>Date.parse(time));
+  },()=>Date.parse(time),true);
   const beforeNotifications=notifications.length;
   const firstAt=at(blocks[0],5);
   const rehearsalPair=await Promise.all([

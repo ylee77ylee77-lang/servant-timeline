@@ -34,3 +34,9 @@
 - 新裝置預設關閉；舊偏好只在同帳號明確同意且 OS 通知仍授權時恢復。點原開關直接授權，完成訂閱及同意後才開啟；拒絕或失敗維持關閉，不再顯示第二個啟用背景通知按鈕。返回前景時檢查通知授權，撤銷則關閉並清理舊訂閱。
 - Android 支援網頁震動的裝置可先依同一開關授權前景震動；Android 背景 Web Push 尚未開放，現有 Apple 端點白名單、正式／演練派送授權及資料庫規則不變。後續須針對 Chrome 的確切 HTTPS 端點、資料庫允許清單、通知及前景去重進行驗證後才開放。
 - 實機待測：首次允許、拒絕、關閉 OS 通知後返回、快速連點、登出／切換帳號、重開 App、前景及鎖屏三次任務。
+
+## Android Chrome 推播相容性（第一階段，保持停用）
+- Google Web Push 範例採 `https://fcm.googleapis.com/fcm/send/…`（https://web.dev/articles/push-notifications-server-codelab）。僅允許此精確 HTTPS 主機與路徑、單一路徑 token（英數、冒號、底線、連字號），仍限制 2048 字元、P-256 與 auth key、無 query/fragment/port/userinfo/空白/控制字元。不得允許任意網域或轉址。
+- 共用 VAPID/aes128gcm 派送器新增明確 allowFcm 參數，預設 false；既有正式、管理員、演練、預覽 API 暫仍只接受 Apple，沒有 Android 開放旗標或正式網路傳送。CI 使用模擬 HTTP 傳輸、實際本地 Auth/REST、加解密、worker 與三模式派送驗證（演練混合 Apple/FCM）。
+- `supabase/staged/android_background_push_endpoints.sql` 是待驗證 migration 候選，僅修改三個 endpoint constraints 和三個註冊 RPC 的 endpoint 條件，保留原 RLS、授權、報到、去重、排程。暫時 CI 用 Supabase CLI 產生名稱並套用在 disposable DB；CI 通過後才將生成的正式檔名提交並移除暫時步驟。未套用任何正式 DB。
+- 下一階段才接入伺服器獨立 rollout、裝置註冊與取消訂閱、單一開關及前景／鎖屏同任務去重；不支援的 Android 瀏覽器保留前景模式。Google Chrome 真機的通知、震動、通知權限、勿擾模式與電池限制必須分開驗收。
