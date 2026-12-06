@@ -40,3 +40,10 @@
 - 共用 VAPID/aes128gcm 派送器新增明確 allowFcm 參數，預設 false；既有正式、管理員、演練、預覽 API 暫仍只接受 Apple，沒有 Android 開放旗標或正式網路傳送。CI 使用模擬 HTTP 傳輸、實際本地 Auth/REST、加解密、worker 與三模式派送驗證（演練混合 Apple/FCM）。
 - `supabase/staged/android_background_push_endpoints.sql` 是待驗證 migration 候選，僅修改三個 endpoint constraints 和三個註冊 RPC 的 endpoint 條件，保留原 RLS、授權、報到、去重、排程。暫時 CI 用 Supabase CLI 產生名稱並套用在 disposable DB；CI 通過後才將生成的正式檔名提交並移除暫時步驟。未套用任何正式 DB。
 - 下一階段才接入伺服器獨立 rollout、裝置註冊與取消訂閱、單一開關及前景／鎖屏同任務去重；不支援的 Android 瀏覽器保留前景模式。Google Chrome 真機的通知、震動、通知權限、勿擾模式與電池限制必須分開驗收。
+
+## Android Chrome 第二階段（rollout 預設關閉）
+- CI 47588499599 已驗證 endpoint migration、加密 transport、Auth/REST、RLS、worker 及安全 advisors；將 CLI 生成檔名 `20261206003452_android_background_push_endpoints.sql` 納入正式 migrations，刪除 staged 檔及臨時 CI 步驟。此操作不修改正式 DB。
+- 新增伺服器 `ENABLE_ANDROID_BACKGROUND_PUSH`（預設 false），仍受 production 環境及各既有正式／管理員／演練旗標、權限限制。GET Android config、POST register、dispatcher 均檢查；disable 即使旗標關閉仍可撤銷。預覽 API 保持 Apple-only。不得在共用正式 DB 的 preview 啟用。
+- Android Chrome 選擇背景推播後沿用原開關直接訂閱，驗證 FCM endpoint，OS 授權與本機同意完成才開啟；舊 foreground-only 同意不自動升級，使用者可重新開啟。若確認背景功能未開放，先清理舊訂閱再允許前景模式。設定/準備失敗不冒充已啟用背景通知。
+- 任務震動採互斥傳輸：push 同意時全程由 server/worker 發送，不依可見性或延遲自動改用 navigator.vibrate；foreground-only 仍使用原本網頁震動。保留報到、崗位掃描等觸覺回饋及語音助理。Worker 只對 Android 請求單次短震動 200ms；iPhone 選項不變，實際震動依通知渠道、裝置/勿擾設定。此策略避免同一任務前景 timer 與背景 push 重複，但網路/OS 阻擋時可能漏送，不能保證 100% 準點或震動；不做不安全的延遲後備重送。
+- 尚待新 CI 及獨立 QA Chrome 真機驗收，再另行核准 migration、rollout。真機驗收需記錄前景/背景/鎖屏、三任務、權限拒絕/撤銷、重新開啟、登出、同一任務去重與演練結束。

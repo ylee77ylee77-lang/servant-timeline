@@ -166,3 +166,16 @@ test("opt-in FCM uses the same encrypted VAPID transport; default and bad URL ma
   assert.equal((await sendBackgroundPush(android, cue, keys, fetcher, () => due, true)).status, 201);
   assert.equal(calls, 1);
 });
+
+test("Android rollout is server-gated for config, registration and transport; disable stays available", () => {
+  const config = fs.readFileSync("lib/notifications/background-config.ts", "utf8");
+  const route = fs.readFileSync("app/api/background-reminders/device/route.ts", "utf8");
+  const dispatch = fs.readFileSync("app/api/background-reminders/dispatch/route.ts", "utf8");
+  const preview = fs.readFileSync("app/api/background-reminders/preview/route.ts", "utf8");
+  assert.match(config, /backgroundRemindersEnabledEnvironment\(\) && process\.env\.ENABLE_ANDROID_BACKGROUND_PUSH === "true"/);
+  assert.match(route, /get\("platform"\) === "android" && !androidBackgroundPushEnabled\(\)/);
+  assert.equal((route.match(/parsePushSubscription\(body\.subscription, androidBackgroundPushEnabled\(\)\)/g) || []).length, 2);
+  assert.equal((route.match(/isAllowedPushEndpoint\(body\.endpoint, true\)/g) || []).length, 3);
+  assert.match(dispatch, /config\.keys, fetch, Date\.now, androidBackgroundPushEnabled\(\)/);
+  assert.match(preview, /parseAppleSubscription\(body\?\.subscription\)/);
+});

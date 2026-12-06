@@ -3,8 +3,8 @@ import { getAuthErrorResponse, requireActiveUser } from "@/lib/auth/require-admi
 import { getSupabaseAdminClient } from "@/lib/supabase/server-admin";
 import { isServiceType } from "@/lib/services/catalog";
 import { isUuid } from "@/lib/services/check-in";
-import { getBackgroundPushConfig, getAdminTimelinePushConfig, getRehearsalPushConfig, backgroundRemindersEnabledEnvironment } from "@/lib/notifications/background-config";
-import { getVerifiedSessionId, isApplePushEndpoint, parseAppleSubscription } from "@/lib/notifications/background-push";
+import { getBackgroundPushConfig, getAdminTimelinePushConfig, getRehearsalPushConfig, backgroundRemindersEnabledEnvironment, androidBackgroundPushEnabled } from "@/lib/notifications/background-config";
+import { getVerifiedSessionId, isAllowedPushEndpoint, parsePushSubscription } from "@/lib/notifications/background-push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,6 +36,9 @@ async function readSmallJson(request: NextRequest): Promise<unknown> {
 export async function GET(request: NextRequest) {
   try {
     const user = await requireActiveUser(request);
+    if (request.nextUrl.searchParams.get("platform") === "android" && !androidBackgroundPushEnabled()) {
+      return reply({ enabled: false, publicKey: null });
+    }
     const config = request.nextUrl.searchParams.get("rehearsal") === "1"
       ? (user.roles.some(role => role === "coordinator" || role === "admin") ? getRehearsalPushConfig() : null)
       : request.nextUrl.searchParams.get("adminTest") === "1"
@@ -61,7 +64,7 @@ export async function POST(request: NextRequest) {
     const body = raw as { action?: unknown; subscription?: unknown; endpoint?: unknown; serviceType?: unknown; rehearsalId?: unknown };
     const db = getSupabaseAdminClient();
     if (body.action === "disable-rehearsal") {
-      if (!isApplePushEndpoint(body.endpoint)) return reply({ error: "訂閱資料無效。" }, 400);
+      if (!isAllowedPushEndpoint(body.endpoint, true)) return reply({ error: "訂閱資料無效。" }, 400);
       const { error } = await db.rpc("disable_rehearsal_reminder_device", { p_user_id: user.userId, p_endpoint: body.endpoint });
       if (error) return reply({ error: "尚未確認停止演練提醒，請重試。" }, 503);
       return reply({ enabled: false });
@@ -70,7 +73,7 @@ export async function POST(request: NextRequest) {
       if (!getRehearsalPushConfig() || !user.roles.some(role => role === "coordinator" || role === "admin")) {
         return reply({ error: "演練提醒尚未開放。" }, 403);
       }
-      const sub = parseAppleSubscription(body.subscription);
+      const sub = parsePushSubscription(body.subscription, androidBackgroundPushEnabled());
       if (!sub || typeof body.rehearsalId !== "string" || !isUuid(body.rehearsalId)) return reply({ error: "演練或訂閱資料無效。" }, 400);
       const sessionId = getVerifiedSessionId(request.headers.get("authorization"), user.userId);
       if (!sessionId) return reply({ error: "登入階段已失效，請重新登入。" }, 401);
@@ -83,7 +86,7 @@ export async function POST(request: NextRequest) {
     }
     if (body.action === "disable-admin-test") {
       if (!user.roles.includes("admin")) return reply({ error: "你沒有管理員權限。" }, 403);
-      if (!isApplePushEndpoint(body.endpoint)) return reply({ error: "訂閱資料無效。" }, 400);
+      if (!isAllowedPushEndpoint(body.endpoint, true)) return reply({ error: "訂閱資料無效。" }, 400);
       const { error } = await db.rpc("disable_admin_timeline_reminder_device", {
         p_user_id: user.userId, p_endpoint: body.endpoint,
       });
@@ -91,7 +94,7 @@ export async function POST(request: NextRequest) {
       return reply({ enabled: false });
     }
     if (body.action === "disable") {
-      if (!isApplePushEndpoint(body.endpoint)) return reply({ error: "訂閱資料無效。" }, 400);
+      if (!isAllowedPushEndpoint(body.endpoint, true)) return reply({ error: "訂閱資料無效。" }, 400);
       // Allow revocation even after a production feature flag is turned off.
       const { error } = await db.rpc("disable_background_reminder_device", {
         p_user_id: user.userId, p_endpoint: body.endpoint,
@@ -118,7 +121,7 @@ export async function POST(request: NextRequest) {
     if (!(adminTest ? getAdminTimelinePushConfig() : getBackgroundPushConfig())) {
       return reply({ error: "背景震動尚未啟用。" }, 503);
     }
-    const sub = parseAppleSubscription(body.subscription);
+    const sub = parsePushSubscription(body.subscription, androidBackgroundPushEnabled());
     if (!sub || typeof body.serviceType !== "string" || !isServiceType(body.serviceType)) {
       return reply({ error: "訂閱或堂次無效。" }, 400);
     }

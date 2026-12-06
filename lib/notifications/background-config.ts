@@ -8,6 +8,11 @@ export function backgroundRemindersEnabledEnvironment() {
   return process.env.VERCEL_ENV === "production";
 }
 
+// Independent rollout: default OFF, including shared-database previews.
+export function androidBackgroundPushEnabled() {
+  return backgroundRemindersEnabledEnvironment() && process.env.ENABLE_ANDROID_BACKGROUND_PUSH === "true";
+}
+
 function readProductionPushConfig(): { keys: PushKeys; dispatcherSecret: string } | null {
   if (!backgroundRemindersEnabledEnvironment()) return null;
   const keys = {

@@ -20,6 +20,9 @@ self.addEventListener("push", event => {
       body: valid ? payload.date + " " + payload.service + " " + payload.time + " 任務到點" + (rehearsal ? "（演練，非正式服事）" : preview ? "（模擬，非正式服事）" : adminTest ? "（管理員測試）" : "") : "請回到招待服事系統確認目前任務。",
       icon: "/logo.png",
       tag: valid ? "shekinah-task-" + payload.id : "shekinah-task-reminder",
+      // Preserve Apple's existing options. On Android request a single
+      // short task vibration; actual behavior depends on OS/channel settings.
+      ...(/Android/i.test(self.navigator?.userAgent ?? "") ? { vibrate: [200] } : {}),
     });
   })());
 });

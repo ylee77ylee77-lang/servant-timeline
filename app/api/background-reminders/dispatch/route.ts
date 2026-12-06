@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/server-admin";
-import { getBackgroundPushConfig, getAdminTimelinePushConfig, getRehearsalPushConfig } from "@/lib/notifications/background-config";
+import { getBackgroundPushConfig, getAdminTimelinePushConfig, getRehearsalPushConfig, androidBackgroundPushEnabled } from "@/lib/notifications/background-config";
 import { validDispatcherAuthorization, sendBackgroundPush } from "@/lib/notifications/background-push";
 import { dispatchBackgroundReminders, type Claim, type Taken } from "@/lib/notifications/dispatch-reminders";
 
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
         return data === true;
       },
     }, (subscription, cue) => sendBackgroundPush(subscription,
-      mode === "rehearsal" ? { ...cue, rehearsal: true } : mode === "admin" ? { ...cue, adminTest: true } : cue, config.keys));
+      mode === "rehearsal" ? { ...cue, rehearsal: true } : mode === "admin" ? { ...cue, adminTest: true } : cue, config.keys, fetch, Date.now, androidBackgroundPushEnabled()));
     // Preserve the formal route's existing response when both test modes are off.
     if (!adminConfig && !rehearsalConfig) return NextResponse.json(await dispatch("formal"), { headers });
     // A failing test-only RPC must never prevent a formal delivery.

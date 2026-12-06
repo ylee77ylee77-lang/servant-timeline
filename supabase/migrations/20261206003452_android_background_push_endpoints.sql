@@ -1,4 +1,4 @@
--- Candidate only: generate its real migration filename with Supabase CLI.
+-- CLI-generated migration filename 20261206003452; isolated CI 47588499599 passed.
 -- Adds only a documented provider endpoint, with no changes to admission,
 -- roles, time windows, delivery uniqueness, RLS, jobs, or existing data.
 create function background_reminder_private.valid_push_endpoint(p_endpoint text)

@@ -39,7 +39,7 @@ import { AvatarSettingsCard } from '@/components/profile/AvatarSettingsCard';
 import { SystemAvatar } from '@/components/profile/SystemAvatar';
 import { PersonalPreferencesCards } from '@/components/profile/PersonalPreferencesCards';
 import { useBackgroundReminders } from '@/components/notification/useBackgroundReminders';
-import { isAppleMobile, restoreVibrationPreference } from '@/lib/notifications/background-device-client';
+import { isAppleMobile, restoreVibrationPreference, allowsLocalTaskVibration } from '@/lib/notifications/background-device-client';
 import { AdminVoiceTestCard } from '@/components/voice/AdminVoiceTestCard';
 import { useServiceRehearsal } from '@/components/service/useServiceRehearsal';
 import { RehearsalCheckInView, RehearsalTimelineView } from '@/components/service/RehearsalViews';
@@ -2559,7 +2559,11 @@ export default function App() {
 
     if (!currentNode) return;
 
-    triggerVibration(getTaskBlockVibrationPattern(currentNode));
+    // On Android a push-enabled device receives the same server notification
+    // in foreground and background. Do not also vibrate from this timer.
+    if (isAppleMobile() || allowsLocalTaskVibration(session.user.id)) {
+      triggerVibration(getTaskBlockVibrationPattern(currentNode));
+    }
 
     setTaskBlockNotice(`已進入下一個任務區塊：${currentNode.title || "服事任務"}`);
 
@@ -2584,13 +2588,14 @@ export default function App() {
   ]);
 
 
-  // Independent of voice. Apple devices use the existing Web Push worker;
-  // never also invoke the local vibration path on those devices.
+  // Independent of voice. Push-consented devices use the existing worker;
+  // local task vibration is reserved for the foreground-only path.
   useEffect(() => {
     if (!rehearsalVoiceId || !rehearsal.current || !currentDate
       || !personalSettingsLoaded || !personalSettings.vibrationReminderEnabled
       || rehearsal.checking || document.visibilityState !== "visible"
       || isAppleMobile()) return;
+    if (!allowsLocalTaskVibration(session.user.id)) return;
     for (const block of dueRehearsalVibrationBlocks(rehearsal.current, currentDate.getTime(), rehearsalVibrationRef.current)) {
       rehearsalVibrationRef.current.add(block.key);
       triggerVibration(getTaskBlockVibrationPattern(block.node.content));
