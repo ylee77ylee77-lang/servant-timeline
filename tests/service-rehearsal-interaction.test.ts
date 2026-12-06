@@ -53,7 +53,15 @@ test("external return waits for fresh state and audio, dense schedule no longer 
 
 test("both modes use one activation playback path while rehearsal tasks retain their request scope", () => {
   const page = fs.readFileSync("app/page.tsx", "utf8");
-  assert.match(page, /const practiceStartup = rehearsalMode && Boolean\(rehearsalVoiceId\)/);
+  const prefetchStart = page.indexOf("  const getVoiceStartupCacheKey = () =>");
+  const prefetchEnd = page.indexOf("  const playVoiceStartupConfirmation = async () =>", prefetchStart);
+  assert.ok(prefetchStart >= 0 && prefetchEnd > prefetchStart);
+  const prefetch = page.slice(prefetchStart, prefetchEnd);
+  assert.match(prefetch, /!personalSettingsLoaded \|\| !session\.access_token/);
+  assert.match(prefetch, /!\(isAdmin \|\| isCoordinator \|\| checkinStatus !== "not_checked_in"\)/);
+  assert.match(prefetch, /!isAdmin && !isCoordinator && \(!isServiceType\(currentService\) \|\| isCurrentServiceVoiceClosed\(\)\)/);
+  assert.match(prefetch, /startupTest: true/);
+  assert.doesNotMatch(prefetch, /text: VOICE_STARTUP_CONFIRMATION|rehearsalId:/);
   assert.match(page, /voiceStartupCachedClipRef\.current\?\.key === getVoiceStartupCacheKey\(\)/);
   assert.match(page, /const activationTask = isReturnCue \? splitVoiceActivation\(nextText\) : null/);
   assert.match(page, /await playPreloadedVoiceActivation\(\{/);

@@ -128,17 +128,6 @@ jobs:
           sed -i '/^\[auth\.email\]$/,/^\[/s/^enable_signup = false$/enable_signup = true/' supabase/config.toml
           python3 -c 'import tomllib; a=tomllib.load(open("supabase/config.toml","rb"))["auth"]; assert a["enable_signup"] is False and a["email"]["enable_signup"] is True'
 
-      # Generate the migration filename using the pinned CLI in disposable CI.
-      - name: Generate rehearsal timing migration in disposable CI
-        shell: bash
-        run: |
-          set -euo pipefail
-          supabase migration new rehearsal_three_minute_start
-          mapfile -t candidates < <(find supabase/migrations -maxdepth 1 -name '*_rehearsal_three_minute_start.sql')
-          [[ ${#candidates[@]} -eq 1 ]]
-          cp supabase/staged/rehearsal_three_minute_start.sql "${candidates[0]}"
-          echo "Generated rehearsal timing migration: $(basename "${candidates[0]}")"
-
       - name: Start isolated local Supabase and apply migrations
         id: supabase_start
         shell: bash
