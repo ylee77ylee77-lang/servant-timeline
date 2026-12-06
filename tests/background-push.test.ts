@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createECDH, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import vm from "node:vm";
 import { isApplePushEndpoint, isFcmPushEndpoint, isAllowedPushEndpoint, parseAppleSubscription, parsePushSubscription, makeReminderPayload, sendBackgroundPush, validDispatcherAuthorization, validVapidKeys } from "../lib/notifications/background-push.ts";
 import { dispatchBackgroundReminders, type Taken } from "../lib/notifications/dispatch-reminders.ts";
 
@@ -178,4 +179,46 @@ test("Android rollout is server-gated for config, registration and transport; di
   assert.equal((route.match(/isAllowedPushEndpoint\(body\.endpoint, true\)/g) || []).length, 3);
   assert.match(dispatch, /config\.keys, fetch, Date\.now, androidBackgroundPushEnabled\(\)/);
   assert.match(preview, /parseAppleSubscription\(body\?\.subscription\)/);
+});
+
+test("notification worker requests Android vibration without changing Apple options or payload", async () => {
+  const source = fs.readFileSync("public/background-reminder-sw.js", "utf8");
+  const payload = JSON.parse(makeReminderPayload({ ...cue, rehearsal: true }));
+  async function render(userAgent: string) {
+    type PushEventFixture = { data: { json: () => unknown }; waitUntil: (value: Promise<unknown>) => void };
+    const handlers = new Map<string, (event: PushEventFixture) => void>();
+    const notifications: Array<{ title: string; body: string; tag: string; icon: string; vibrate?: number[] }> = [];
+    const self = {
+      navigator: { userAgent },
+      addEventListener: (event: string, handler: (value: PushEventFixture) => void) => handlers.set(event, handler),
+      registration: { showNotification: async (title: string, options: object) => {
+        notifications.push(JSON.parse(JSON.stringify({ title, ...options })));
+      } },
+    };
+    vm.runInNewContext(source, { self, URL }, { timeout: 1000 });
+    let pending: Promise<unknown> | undefined;
+    const handle = handlers.get("push");
+    assert.ok(handle);
+    handle({ data: { json: () => payload }, waitUntil: value => { pending = value; } });
+    assert.ok(pending);
+    await pending;
+    assert.equal(notifications.length, 1);
+    return notifications[0];
+  }
+  const ios = await render("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15");
+  const android = await render("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/145.0.0.0");
+  assert.equal(ios.title, "夏凱納招待｜服事演練");
+  assert.equal(ios.body, "2030-01-06 主一堂 09:30 任務到點（演練，非正式服事）");
+  assert.equal(ios.tag, "shekinah-task-" + cue.delivery_id);
+  assert.equal(ios.icon, "/logo.png");
+  assert.equal(Object.hasOwn(ios, "vibrate"), false);
+  assert.deepEqual(android, { ...ios, vibrate: [200] });
+});
+
+test("transient Android optional configuration failure preserves consent rather than treating it as rollout off", () => {
+  const hook = fs.readFileSync("components/notification/useBackgroundReminders.ts", "utf8");
+  assert.match(hook, /const onOptionalConfigError = \(error: unknown\) => \{\s*if \(android\) throw error;/);
+  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, true\)\.catch\(onOptionalConfigError\)/);
+  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, false, true\)\.catch\(onOptionalConfigError\)/);
+  assert.match(hook, /else if \(retrying\) refresh\(\)/);
 });

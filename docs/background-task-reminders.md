@@ -47,3 +47,5 @@
 - Android Chrome 選擇背景推播後沿用原開關直接訂閱，驗證 FCM endpoint，OS 授權與本機同意完成才開啟；舊 foreground-only 同意不自動升級，使用者可重新開啟。若確認背景功能未開放，先清理舊訂閱再允許前景模式。設定/準備失敗不冒充已啟用背景通知。
 - 任務震動採互斥傳輸：push 同意時全程由 server/worker 發送，不依可見性或延遲自動改用 navigator.vibrate；foreground-only 仍使用原本網頁震動。保留報到、崗位掃描等觸覺回饋及語音助理。Worker 只對 Android 請求單次短震動 200ms；iPhone 選項不變，實際震動依通知渠道、裝置/勿擾設定。此策略避免同一任務前景 timer 與背景 push 重複，但網路/OS 阻擋時可能漏送，不能保證 100% 準點或震動；不做不安全的延遲後備重送。
 - 尚待新 CI 及獨立 QA Chrome 真機驗收，再另行核准 migration、rollout。真機驗收需記錄前景/背景/鎖屏、三任務、權限拒絕/撤銷、重新開啟、登出、同一任務去重與演練結束。
+
+- 補充回歸測試：同一通知在 Android worker 請求 200ms 震動，iPhone 不新增 vibrate 屬性；Android 暫時性設定讀取錯誤保留原同意並提示重試，不誤認為 rollout 關閉；撤銷失敗重試成功後重新讀取設定。

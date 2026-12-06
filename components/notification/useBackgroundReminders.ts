@@ -49,6 +49,7 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
     setStatus({ message });
     if (!isAppleMobile() && !isAndroidChrome() && !hadConsent && !stopFailed.current) return;
     stopInFlight.current = true;
+    const retrying = stopFailed.current;
     stopFailed.current = false;
     setStopping(true);
     void revokeBackgroundDevice(accessToken).catch(() => false).then(stopped => {
@@ -57,11 +58,12 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
       if (!stopped) setStatus({
         message: "尚未確認停止通知，請重新檢查。", action: "retry",
       });
+      else if (retrying) refresh();
     }).finally(() => {
       stopInFlight.current = false;
       setStopping(false);
     });
-  }, [userId, accessToken, onEnabledChange]);
+  }, [userId, accessToken, onEnabledChange, refresh]);
 
   const retry = useCallback(() => {
     if (stopFailed.current) turnOff();
@@ -115,8 +117,14 @@ export function useBackgroundReminders({ accessToken, userId, loaded, enabled, o
     async function prepare() {
       try {
         const formalKey = await getBackgroundDeviceConfig(accessToken);
-        const adminTestKey = allowPreview ? await getBackgroundDeviceConfig(accessToken, true).catch(() => null) : null;
-        const rehearsalKey = allowRehearsal ? await getBackgroundDeviceConfig(accessToken, false, true).catch(() => null) : null;
+        // A transient Android configuration failure is not a disabled rollout.
+        // Keep the existing consent and show retry instead of revoking it.
+        const onOptionalConfigError = (error: unknown) => {
+          if (android) throw error;
+          return null;
+        };
+        const adminTestKey = allowPreview ? await getBackgroundDeviceConfig(accessToken, true).catch(onOptionalConfigError) : null;
+        const rehearsalKey = allowRehearsal ? await getBackgroundDeviceConfig(accessToken, false, true).catch(onOptionalConfigError) : null;
         const previewKey = !formalKey && allowPreview && apple && !adminTestKey && !rehearsalKey ? await getBackgroundPreviewConfig(accessToken) : null;
         const key = formalKey ?? adminTestKey ?? rehearsalKey ?? previewKey;
         if (disposed) return;
