@@ -30,6 +30,23 @@ test("manual start determines a copied timeline without imposing a session deadl
   assert.equal(JSON.stringify(nodes), original);
 });
 
+test("every start-second keeps the first rehearsal task within three minutes without changing reminder preferences", () => {
+  for (let second = 0; second < 60; second++) {
+    const started = start + second * 1000;
+    const p = buildRehearsalPlan({ serviceType, startsAt: started, nodes });
+    const first = p.blocks[0].dueAt;
+    assert.equal(first % minute, 0);
+    assert.ok(first - started > 2 * minute);
+    assert.ok(first - started <= 3 * minute);
+    assert.equal(p.blocks[1].dueAt - first, 2 * minute);
+    assert.equal(p.blocks[2].dueAt - p.blocks[1].dueAt, 2 * minute);
+    const w = { startsAt: started, endedAt: null };
+    assert.equal(rehearsalReminderDueAt(w, first, 300), null);
+    assert.equal(rehearsalReminderDueAt(w, first, 60), first - minute);
+    assert.equal(rehearsalReminderDueAt(w, first, 0), first);
+  }
+});
+
 test("long timelines retain every block without a 15-60 minute session limit", () => {
   const dense = Array.from({ length: 80 }, (_, i) => ({ id: String(i), time: String(8 + Math.floor(i / 60)).padStart(2, "0") + ":" + String(i % 60).padStart(2, "0"), sort_order: i }));
   const p = buildRehearsalPlan({ serviceType, startsAt: start, nodes: dense });
