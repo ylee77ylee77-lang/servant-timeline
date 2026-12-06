@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createECDH, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
-import { isApplePushEndpoint, parseAppleSubscription, makeReminderPayload, sendBackgroundPush, validDispatcherAuthorization, validVapidKeys } from "../lib/notifications/background-push.ts";
+import vm from "node:vm";
+import { isApplePushEndpoint, isFcmPushEndpoint, isAllowedPushEndpoint, parseAppleSubscription, parsePushSubscription, makeReminderPayload, sendBackgroundPush, validDispatcherAuthorization, validVapidKeys } from "../lib/notifications/background-push.ts";
 import { dispatchBackgroundReminders, type Taken } from "../lib/notifications/dispatch-reminders.ts";
 
 const pair = () => {
@@ -115,4 +116,109 @@ test("short-lived dispatch signature fails closed and routes do not take user-co
   assert.doesNotMatch(route, /request\.json|request\.text|p_at:/);
   assert.match(config, /process\.env\.VERCEL_ENV === "production"/);
   assert.match(config, /ENABLE_BACKGROUND_TASK_REMINDERS !== "true"/);
+});
+
+test("FCM requires explicit opt-in and rejects noncanonical or unrelated endpoints", () => {
+  const endpoint = "https://fcm.googleapis.com/fcm/send/fixture:APA91-token_1";
+  const android = { ...subscription, endpoint };
+  assert.equal(isFcmPushEndpoint(endpoint), true);
+  assert.equal(isApplePushEndpoint(endpoint), false);
+  assert.equal(isAllowedPushEndpoint(endpoint), false);
+  assert.equal(parseAppleSubscription(android), null);
+  assert.equal(parsePushSubscription(android), null);
+  assert.deepEqual(parsePushSubscription(android, true), android);
+  assert.deepEqual(parsePushSubscription(subscription, true), subscription);
+  assert.equal(parsePushSubscription({ ...android, keys: { ...android.keys, p256dh: "A".repeat(87) } }, true), null);
+  for (const bad of [
+    "http://fcm.googleapis.com/fcm/send/token",
+    "https://fcm.googleapis.com.evil.invalid/fcm/send/token",
+    "https://fcm.googleapis.com@evil.invalid/fcm/send/token",
+    "https://user@fcm.googleapis.com/fcm/send/token",
+    "https://fcm.googleapis.com:443/fcm/send/token",
+    "https://fcm.googleapis.com/fcm/send/",
+    "https://fcm.googleapis.com/fcm/send/a/b",
+    "https://fcm.googleapis.com/fcm/send/a%2Fb",
+    "https://fcm.googleapis.com/fcm/send/a?b=c",
+    "https://fcm.googleapis.com/fcm/send/a#b",
+    "https://fcm.googleapis.com/fcm/send/a\n",
+    "https://fcm.googleapis.com/fcm/send/" + "x".repeat(2048),
+    "https://web.push.apple.com/test\n",
+    "https://fcm.googleapis.com/v1/projects/test/messages:send",
+  ]) assert.equal(isAllowedPushEndpoint(bad, true), false, "Rejected endpoint");
+});
+
+test("opt-in FCM uses the same encrypted VAPID transport; default and bad URL make no request", async () => {
+  const android = { ...subscription, endpoint: "https://fcm.googleapis.com/fcm/send/fixture:APA91-test" };
+  let calls = 0;
+  const fetcher: typeof fetch = async (url, options) => {
+    calls++;
+    assert.equal(url, android.endpoint);
+    assert.equal(options?.redirect, "error");
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get("content-encoding"), "aes128gcm");
+    assert.match(headers.get("authorization") ?? "", /^vapid /);
+    const body = Buffer.from(options?.body as Uint8Array);
+    assert.ok(!body.includes(Buffer.from("主一堂")));
+    return new Response(null, { status: 201 });
+  };
+  await assert.rejects(sendBackgroundPush(android, cue, keys, fetcher, () => due), /Invalid push configuration/);
+  await assert.rejects(sendBackgroundPush({ ...android, endpoint: android.endpoint + "?redirect=x" }, cue, keys, fetcher, () => due, true), /Invalid push configuration/);
+  assert.equal(calls, 0);
+  assert.equal((await sendBackgroundPush(android, cue, keys, fetcher, () => due, true)).status, 201);
+  assert.equal(calls, 1);
+});
+
+test("Android rollout is server-gated for config, registration and transport; disable stays available", () => {
+  const config = fs.readFileSync("lib/notifications/background-config.ts", "utf8");
+  const route = fs.readFileSync("app/api/background-reminders/device/route.ts", "utf8");
+  const dispatch = fs.readFileSync("app/api/background-reminders/dispatch/route.ts", "utf8");
+  const preview = fs.readFileSync("app/api/background-reminders/preview/route.ts", "utf8");
+  assert.match(config, /backgroundRemindersEnabledEnvironment\(\) && process\.env\.ENABLE_ANDROID_BACKGROUND_PUSH === "true"/);
+  assert.match(route, /get\("platform"\) === "android" && !androidBackgroundPushEnabled\(\)/);
+  assert.equal((route.match(/parsePushSubscription\(body\.subscription, androidBackgroundPushEnabled\(\)\)/g) || []).length, 2);
+  assert.equal((route.match(/isAllowedPushEndpoint\(body\.endpoint, true\)/g) || []).length, 3);
+  assert.match(dispatch, /config\.keys, fetch, Date\.now, androidBackgroundPushEnabled\(\)/);
+  assert.match(preview, /parseAppleSubscription\(body\?\.subscription\)/);
+});
+
+test("notification worker requests Android vibration without changing Apple options or payload", async () => {
+  const source = fs.readFileSync("public/background-reminder-sw.js", "utf8");
+  const payload = JSON.parse(makeReminderPayload({ ...cue, rehearsal: true }));
+  async function render(userAgent: string) {
+    type PushEventFixture = { data: { json: () => unknown }; waitUntil: (value: Promise<unknown>) => void };
+    const handlers = new Map<string, (event: PushEventFixture) => void>();
+    const notifications: Array<{ title: string; body: string; tag: string; icon: string; vibrate?: number[] }> = [];
+    const self = {
+      navigator: { userAgent },
+      addEventListener: (event: string, handler: (value: PushEventFixture) => void) => handlers.set(event, handler),
+      registration: { showNotification: async (title: string, options: object) => {
+        notifications.push(JSON.parse(JSON.stringify({ title, ...options })));
+      } },
+    };
+    vm.runInNewContext(source, { self, URL }, { timeout: 1000 });
+    let pending: Promise<unknown> | undefined;
+    const handle = handlers.get("push");
+    assert.ok(handle);
+    handle({ data: { json: () => payload }, waitUntil: value => { pending = value; } });
+    assert.ok(pending);
+    await pending;
+    assert.equal(notifications.length, 1);
+    return notifications[0];
+  }
+  const ios = await render("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15");
+  const android = await render("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/145.0.0.0");
+  assert.equal(ios.title, "夏凱納招待｜服事演練");
+  assert.equal(ios.body, "2030-01-06 主一堂 09:30 任務到點（演練，非正式服事）");
+  assert.equal(ios.tag, "shekinah-task-" + cue.delivery_id);
+  assert.equal(ios.icon, "/logo.png");
+  assert.equal(Object.hasOwn(ios, "vibrate"), false);
+  assert.deepEqual(android, { ...ios, vibrate: [200] });
+});
+
+test("transient Android optional configuration failure preserves consent rather than treating it as rollout off", () => {
+  const hook = fs.readFileSync("components/notification/useBackgroundReminders.ts", "utf8");
+  assert.match(hook, /const onOptionalConfigError = \(error: unknown\) => \{\s*if \(android\) throw error;/);
+  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, true\)\.catch\(onOptionalConfigError\)/);
+  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, false, true\)\.catch\(onOptionalConfigError\)/);
+  assert.match(hook, /else if \(retrying\) refresh\(\)/);
 });

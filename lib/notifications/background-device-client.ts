@@ -1,10 +1,11 @@
 // Browser-only helpers. Never store the subscription endpoint, keys, or
 // authentication token in localStorage. Only the account's explicit consent.
+import { isFcmPushEndpoint } from "./push-endpoints.ts";
 const ROUTE = "/api/background-reminders/device";
 const PREVIEW_ROUTE = "/api/background-reminders/preview";
 const WORKER = "/background-reminder-sw.js";
 const CONSENT_KEY = "shekinah_background_reminder_consent_v1";
-type Consent = { userId: string; enabled: boolean };
+type Consent = { userId: string; enabled: boolean; transport?: "push" | "foreground" };
 export type PreparedReminder = { registration: ServiceWorkerRegistration; publicKey: Uint8Array<ArrayBuffer> };
 export type DeviceSyncStatus = { message: string; action?: "authorize" | "retry" };
 
@@ -17,6 +18,12 @@ export function currentReminderIntent(epoch: number) { return epoch === intentEp
 export function isAppleMobile() {
   return typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent)
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+}
+
+/** Initial rollout targets Chrome on Android, not all Android browsers. */
+export function isAndroidChrome(userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent) {
+  return /Android/i.test(userAgent) && /Chrome\//.test(userAgent)
+    && !/SamsungBrowser\/|EdgA\/|OPR\/|Firefox\/|; wv\)/.test(userAgent);
 }
 
 export function isStandaloneReminderApp() {
@@ -36,9 +43,9 @@ export function readReminderConsent(): Consent | null {
   } catch { return null; }
 }
 
-export function writeReminderConsent(userId: string, enabled: boolean) {
+export function writeReminderConsent(userId: string, enabled: boolean, transport?: "push" | "foreground") {
   try {
-    window.localStorage.setItem(CONSENT_KEY, JSON.stringify({ userId, enabled }));
+    window.localStorage.setItem(CONSENT_KEY, JSON.stringify({ userId, enabled, ...(enabled && transport ? { transport } : {}) }));
     return true;
   } catch { return false; }
 }
@@ -46,6 +53,49 @@ export function writeReminderConsent(userId: string, enabled: boolean) {
 export function hasReminderConsent(userId: string) {
   const consent = readReminderConsent();
   return consent?.userId === userId && consent.enabled;
+}
+
+/** A legacy preference alone is not consent. Check this account and OS permission. */
+export function mayRestoreVibrationPreference(saved: unknown, consent: Consent | null, userId: string, permission: NotificationPermission | undefined) {
+  return saved === true && consent?.userId === userId && consent.enabled === true && permission === "granted";
+}
+
+export function notificationPermission(): NotificationPermission | undefined {
+  return typeof Notification === "undefined" ? undefined : Notification.permission;
+}
+
+export function hasGrantedReminderConsent(userId: string) {
+  return mayRestoreVibrationPreference(true, readReminderConsent(), userId, notificationPermission());
+}
+
+export function hasPushReminderConsent(userId: string) {
+  const consent = readReminderConsent();
+  return consent?.userId === userId && consent.enabled === true && consent.transport === "push";
+}
+
+/** A push-consented device uses the single server task notification route
+ * in every visibility state, even if registration or delivery is delayed.
+ * Never fall back per task: a delayed push could otherwise vibrate twice.
+ */
+export function mayUseLocalTaskVibration(consent: Consent | null, userId: string, permission: NotificationPermission | undefined) {
+  return mayRestoreVibrationPreference(true, consent, userId, permission)
+    && consent?.transport !== "push";
+}
+
+export function allowsLocalTaskVibration(userId: string) {
+  return mayUseLocalTaskVibration(readReminderConsent(), userId, notificationPermission());
+}
+
+export function restoreVibrationPreference(saved: unknown, userId: string) {
+  return mayRestoreVibrationPreference(saved, readReminderConsent(), userId, notificationPermission());
+}
+
+/** Foreground-only fallback for devices without an enabled background path.
+ * Call directly from the switch, never from an effect or network continuation.
+ */
+export function requestForegroundReminderPermission(): Promise<NotificationPermission> {
+  return typeof Notification !== "undefined" && typeof Notification.requestPermission === "function"
+    ? Notification.requestPermission() : Promise.resolve("denied");
 }
 
 function clearReminderConsent() {
@@ -90,8 +140,12 @@ function decodePublicKey(key: string): Uint8Array<ArrayBuffer> {
   return result;
 }
 
-async function fetchDevice(accessToken: string, body?: object, adminTest = false): Promise<Response> {
-  return fetch(adminTest ? ROUTE + "?adminTest=1" : ROUTE, {
+async function fetchDevice(accessToken: string, body?: object, adminTest = false, rehearsal = false): Promise<Response> {
+  const query = new URLSearchParams();
+  if (rehearsal) query.set("rehearsal", "1");
+  else if (adminTest) query.set("adminTest", "1");
+  if (!body && isAndroidChrome()) query.set("platform", "android");
+  return fetch(ROUTE + (query.size ? "?" + query.toString() : ""), {
     method: body ? "POST" : "GET",
     headers: { Authorization: "Bearer " + accessToken, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -99,8 +153,8 @@ async function fetchDevice(accessToken: string, body?: object, adminTest = false
   });
 }
 
-export async function getBackgroundDeviceConfig(accessToken: string, adminTest = false): Promise<string | null> {
-  const response = await fetchDevice(accessToken, undefined, adminTest);
+export async function getBackgroundDeviceConfig(accessToken: string, adminTest = false, rehearsal = false): Promise<string | null> {
+  const response = await fetchDevice(accessToken, undefined, adminTest, rehearsal);
   if (!response.ok) throw new Error("Config unavailable");
   const data = await response.json();
   return data.enabled === true && typeof data.publicKey === "string" ? data.publicKey : null;
@@ -158,6 +212,10 @@ export async function prepareBackgroundDevice(publicKey: string, userId: string)
 /** Must be called directly from the actual switch or authorization button.
  * Do not put an await, timer, effect, or network config fetch ahead of subscribe.
  */
+export function isExpectedAndroidSubscription(sub: PushSubscription | null) {
+  return sub !== null && isFcmPushEndpoint(sub.endpoint);
+}
+
 export function subscribeFromGesture(prepared: PreparedReminder) {
   return prepared.registration.pushManager.subscribe({
     userVisibleOnly: true, applicationServerKey: prepared.publicKey,
@@ -186,7 +244,7 @@ export async function stopBackgroundRemindersOnSignOut(accessToken: string | und
   nextReminderIntent();
   const consent = readReminderConsent();
   clearReminderConsent();
-  if (!consent && !isAppleMobile()) return true;
+  if (!consent && !isAppleMobile() && !isAndroidChrome()) return true;
   if (!accessToken) return false;
   // Do not make the original sign-out flow wait indefinitely for a browser
   // worker or Web Lock. Successful Auth sign-out separately invalidates the
@@ -203,6 +261,7 @@ export async function syncBackgroundDevice(input: {
   enabled: boolean; serviceType: string; checkInId: string; isCurrent?: () => boolean;
   previewMode?: boolean;
   formalEnabled?: boolean; adminTestEnabled?: boolean; adminTestService?: string;
+  rehearsalEnabled?: boolean; rehearsalId?: string; rehearsalMode?: boolean;
 }): Promise<DeviceSyncStatus> {
   if (!input.enabled) {
     const stopped = await revokeBackgroundDevice(input.accessToken);
@@ -213,19 +272,42 @@ export async function syncBackgroundDevice(input: {
   return serial(async () => {
     if (input.isCurrent && !input.isCurrent()) return { message: "背景提醒同步中…" };
     if (Notification.permission === "denied") {
-      return { message: "請在 iPhone「設定 → 通知」允許招待服事系統的通知。", action: "retry" };
+      return { message: "請在手機設定允許招待服事系統的通知。", action: "retry" };
     }
     if (!hasReminderConsent(input.userId)) {
       return { message: "允許系統通知後，鎖屏也能收到任務震動提醒。", action: "authorize" };
     }
     const sub = await input.prepared.registration.pushManager.getSubscription();
-    if (!sub || Notification.permission !== "granted") {
-      return { message: "請重新啟用背景通知。", action: "authorize" };
+    if (!sub || Notification.permission !== "granted" || (isAndroidChrome() && !isExpectedAndroidSubscription(sub))) {
+      return { message: "請重新開啟震動提醒。", action: "authorize" };
     }
     if (input.previewMode) return { message: "測試模式｜已允許通知，可開始三個模擬任務。" };
-    const formalBinding = input.formalEnabled !== false && Boolean(input.serviceType && input.checkInId);
+    const formalBinding = input.formalEnabled !== false && !input.rehearsalMode && Boolean(input.serviceType && input.checkInId);
     const current = () => (!input.isCurrent || input.isCurrent()) && hasReminderConsent(input.userId);
     if (!current()) return { message: "背景提醒同步中…" };
+    // Reuse the same serialized device operation and consent. Leaving
+    // rehearsal disables only its binding, not the browser subscription.
+    if (input.rehearsalEnabled && (!input.rehearsalId || !input.rehearsalMode)) {
+      const stopped = await fetchDevice(input.accessToken, { action: "disable-rehearsal", endpoint: sub.endpoint }).catch(() => null);
+      // A rehearsal-only API outage must not block a valid formal binding.
+      // The database already suppresses rehearsal on formal check-in.
+      if (!stopped?.ok && !formalBinding) throw new Error("Rehearsal stop unavailable");
+    }
+    if (!current()) return { message: "背景提醒同步中…" };
+    if (input.rehearsalMode) {
+      if (!input.rehearsalEnabled || !input.rehearsalId) return { message: "完成演練報到後啟用背景提醒。" };
+      if (input.adminTestEnabled) {
+        const stopped = await fetchDevice(input.accessToken, { action: "disable-admin-test", endpoint: sub.endpoint });
+        if (!stopped.ok) throw new Error("Admin test stop unavailable");
+      }
+      if (!current()) return { message: "背景提醒同步中…" };
+      const registered = await fetchDevice(input.accessToken, {
+        action: "register-rehearsal", rehearsalId: input.rehearsalId, subscription: sub.toJSON(),
+      });
+      if (registered.status === 409) return { message: "目前無法啟用演練提醒，請確認報到狀態。", action: "retry" };
+      if (!registered.ok || (await registered.json()).enabled !== true) throw new Error("Rehearsal registration unavailable");
+      return { message: "演練背景提醒已啟用；震動依手機設定。" };
+    }
     // Do not reset an active admin test just because a local check-in was
     // attempted. Only the server can establish a real formal binding.
     const stopTest = () => fetchDevice(input.accessToken, { action: "disable-admin-test", endpoint: sub.endpoint });
@@ -271,6 +353,6 @@ export async function syncBackgroundDevice(input: {
     if (data.enabled !== true) throw new Error("Device registration incomplete");
     const expires = Date.parse(data.expiresAt);
     if (!Number.isFinite(expires) || expires <= Date.now()) return { message: "本堂背景提醒已結束。" };
-    return { message: "背景提醒已啟用，鎖屏時也會收到系統通知。震動依 iPhone 設定。" };
+    return { message: "背景提醒已啟用；震動依手機設定。" };
   });
 }

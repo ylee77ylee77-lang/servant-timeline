@@ -90,7 +90,9 @@ test("vibration preference offers a direct native iOS switch tap without simulat
   assert.match(ui, /onChange=\{\(event\) => \{/);
   assert.match(ui, /event\.currentTarget\.checked/);
   assert.match(ui, /navigator\.vibrate\(150\)/);
-  assert.match(ui, /label="震動提醒"\s+nativeHaptics\s+checked=\{settings\.vibrationReminderEnabled\}/);
+  assert.match(ui, /label="震動提醒"\s+nativeHaptics\s+disabled=\{backgroundVibrationPending\}\s+checked=\{settings\.vibrationReminderEnabled\}/);
+  assert.match(ui, /type="checkbox"[\s\S]*?disabled=\{disabled\}/);
+  assert.match(ui, /Notification\.permission === "granted"/);
   assert.match(ui, /onToggle=\{\(\) => onChange\(\{ vibrationReminderEnabled: !settings\.vibrationReminderEnabled \}\)\}/);
   assert.match(ui, /checked=\{checked\}/);
   assert.doesNotMatch(ui, /document\.createElement|\.click\(\);|dispatchEvent\(/);
@@ -104,8 +106,9 @@ test("vibration preference offers a direct native iOS switch tap without simulat
 test("iOS switch feedback is not represented as background task vibration", () => {
   const ui = read("components/profile/PersonalPreferencesCards.tsx");
   assert.match(ui, /vibrationCapability === "ios-switch"/);
-  assert.match(ui, /任務到點自動震動需使用系統通知或原生 App/);
-  assert.match(ui, /此瀏覽器不支援任務到點的網頁震動/);
+  assert.match(ui, /任務到點需透過系統通知；震動依手機設定/);
+  assert.match(ui, /此裝置不支援震動提醒/);
+  assert.match(ui, /任務到點震動（僅前景）/);
   assert.match(ui, /typeof navigator\.vibrate === "function"/);
   assert.doesNotMatch(ui, /setInterval\(|setTimeout\(/);
 });

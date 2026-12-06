@@ -1,5 +1,7 @@
 import { createECDH, ECDH, createHmac, timingSafeEqual } from "node:crypto";
 import webpush from "web-push";
+import { isAllowedPushEndpoint } from "./push-endpoints.ts";
+export { isApplePushEndpoint, isFcmPushEndpoint, isAllowedPushEndpoint } from "./push-endpoints.ts";
 
 export type AppleSubscription = {
   endpoint: string;
@@ -15,6 +17,8 @@ export type ReminderCue = {
   previewTest?: boolean;
   /** Real task times for a verified admin, not a formal service assignment. */
   adminTest?: boolean;
+  /** Server-owned rehearsal delivery, never a formal notification. */
+  rehearsal?: boolean;
 };
 export type PushKeys = { subject: string; publicKey: string; privateKey: string };
 
@@ -38,11 +42,6 @@ export function getVerifiedSessionId(authorization: string | null, userId: strin
   }
 }
 
-export function isApplePushEndpoint(endpoint: unknown): endpoint is string {
-  return typeof endpoint === "string" && endpoint.length <= 2048
-    && /^https:\/\/web\.push\.apple\.com\/[A-Za-z0-9_-]+$/.test(endpoint);
-}
-
 function decodeExactKey(value: unknown, bytes: number): Buffer | null {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
   const decoded = Buffer.from(value, "base64url");
@@ -60,12 +59,17 @@ function validPublicPoint(value: unknown) {
   }
 }
 
-export function parseAppleSubscription(value: unknown): AppleSubscription | null {
+export function parsePushSubscription(value: unknown, allowFcm = false): AppleSubscription | null {
   if (!value || typeof value !== "object") return null;
   const item = value as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
-  if (!isApplePushEndpoint(item.endpoint) || !validPublicPoint(item.keys?.p256dh)
+  if (!isAllowedPushEndpoint(item.endpoint, allowFcm) || !validPublicPoint(item.keys?.p256dh)
       || !decodeExactKey(item.keys?.auth, 16)) return null;
   return { endpoint: item.endpoint, keys: { p256dh: item.keys!.p256dh as string, auth: item.keys!.auth as string } };
+}
+
+// Preserve the existing Apple-only callers, including the production API.
+export function parseAppleSubscription(value: unknown): AppleSubscription | null {
+  return parsePushSubscription(value);
 }
 
 export function validVapidKeys(keys: PushKeys) {
@@ -93,7 +97,7 @@ export function makeReminderPayload(cue: ReminderCue): string {
     throw new Error("Invalid reminder cue");
   }
   return JSON.stringify({
-    kind: cue.previewTest === true ? "service-task-reminder-preview" : cue.adminTest === true ? "service-task-reminder-admin-test" : "service-task-reminder",
+    kind: cue.rehearsal === true ? "service-task-reminder-rehearsal" : cue.previewTest === true ? "service-task-reminder-preview" : cue.adminTest === true ? "service-task-reminder-admin-test" : "service-task-reminder",
     id: cue.delivery_id,
     date: cue.service_date,
     service: cue.service_type,
@@ -130,8 +134,9 @@ export async function sendBackgroundPush(
   keys: PushKeys,
   fetcher: typeof fetch = fetch,
   now: () => number = Date.now,
+  allowFcm = false,
 ): Promise<{ status: number }> {
-  const checked = parseAppleSubscription(subscription);
+  const checked = parsePushSubscription(subscription, allowFcm);
   if (!checked || !validVapidKeys(keys)) throw new Error("Invalid push configuration");
   const due = Date.parse(cue.scheduled_at);
   const age = now() - due;
