@@ -3014,7 +3014,7 @@ export default function App() {
 
   const startupService = rehearsalVoiceId ? rehearsal.current?.rehearsal?.serviceType || currentService : currentService;
   const getVoiceStartupCacheKey = () =>
-    `${startupService}|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
+    `fixed|${createVoiceCacheId(VOICE_STARTUP_CONFIRMATION, getVoiceProfile())}`;
 
   // Load the fixed confirmation once, so the button tap normally has no TTS
   // network round trip. Keep this separate from formal task announcements.
@@ -3069,10 +3069,12 @@ export default function App() {
   useEffect(() => {
     // Coordinators and admins may hear the fixed test before check-in; admins
     // can test at any time. The server still validates the authenticated role.
-    const practiceStartup = rehearsalMode && Boolean(rehearsalVoiceId) && (isAdmin || isCoordinator);
+    // The fixed greeting contains no service-specific data. Verified
+    // coordinators/admins can prepare it before rehearsal check-in, using
+    // the existing server-authorized startupTest endpoint.
     if (!personalSettingsLoaded || !session.access_token
-      || (!practiceStartup && (!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed())))
-      || !(isAdmin || isCoordinator || checkinStatus !== "not_checked_in")) return;
+      || !(isAdmin || isCoordinator || checkinStatus !== "not_checked_in")
+      || (!isAdmin && !isCoordinator && (!isServiceType(currentService) || isCurrentServiceVoiceClosed()))) return;
 
     const key = getVoiceStartupCacheKey();
     if (voiceStartupCachedClipRef.current?.key === key

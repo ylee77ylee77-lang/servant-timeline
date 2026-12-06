@@ -86,7 +86,8 @@ begin
     or not exists(select 1 from public.service_rehearsal_nodes where rehearsal_id=r and source_node_id='__rehearsal_b__' and due_at=first_due)
     or not exists(select 1 from public.service_rehearsal_nodes n join public.service_rehearsals s on s.id=n.rehearsal_id
       where n.rehearsal_id=r and n.source_node_id='__rehearsal_a__' and n.content->>'voice_now_simple'='First cue'
-        and n.due_at>=s.started_at+interval '6 minutes' and n.due_at<s.started_at+interval '7 minutes')
+        and n.due_at>s.started_at+interval '2 minutes' and n.due_at<=s.started_at+interval '3 minutes'
+        and n.due_at=date_trunc('minute',n.due_at))
     then raise exception 'Incorrect grouped task times or voice snapshot'; end if;
 
   begin perform public.start_service_rehearsal(a,sa,'主一堂'); raise exception 'Second active session allowed';

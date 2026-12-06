@@ -76,7 +76,7 @@ test("turning voice off or closing service discards retry without changing check
 test("server-verified admins may use regular TTS outside service hours, no volunteer bypass", () => {
   const api = route();
   assert.ok(api.includes('const user = await requireActiveUser(request)'));
-  const closedServiceGuard = api.slice(api.indexOf('if (!serviceOpen) {'), api.indexOf('const globalSettings = await getGlobalVoiceSettings()'));
+  const closedServiceGuard = api.slice(api.indexOf('if (!serviceOpen) {'), api.indexOf('const globalSettings = rehearsalSettings ?? await getGlobalVoiceSettings()'));
   assert.ok(closedServiceGuard.includes('if (!canUseRegularVoiceWithoutCheckIn(user.roles)) {'));
   assert.ok(api.includes('if (!canUseRegularVoiceWithoutCheckIn(user.roles)) {'));
   assert.ok(api.includes('authorizeRegularVoice(request, user.userId, serviceType)'));

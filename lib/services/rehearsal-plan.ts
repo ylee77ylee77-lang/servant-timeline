@@ -2,7 +2,7 @@ import { isServiceType, type ServiceType } from "./catalog.ts";
 
 const MINUTE_MS = 60_000;
 // Task pacing only; neither value limits the administrator-controlled session.
-const FIRST_BLOCK_OFFSET_MINUTES = 6;
+const FIRST_BLOCK_OFFSET_MINUTES = 3;
 const BLOCK_INTERVAL_MINUTES = 2;
 
 export type RehearsalSourceNode = {
@@ -62,9 +62,10 @@ export function buildRehearsalPlan(input: {
     group.push(node);
     groups.set(second, group);
   }
-  // Minute-aligned task timestamps support the existing HH:mm timeline display.
-  // The first block leaves room to test the default five-minute advance reminder.
-  const anchor = Math.ceil(startsAt / MINUTE_MS) * MINUTE_MS;
+  // Keep HH:mm minute alignment without making the first task wait longer
+  // than three minutes. Default five-minute advance cues that predate
+  // check-in are skipped, not replayed or silently shortened.
+  const anchor = Math.floor(startsAt / MINUTE_MS) * MINUTE_MS;
   const blocks = [...groups.keys()].sort((a, b) => a - b).map((time, index): RehearsalBlock => {
     const dueAt = anchor + (FIRST_BLOCK_OFFSET_MINUTES + index * BLOCK_INTERVAL_MINUTES) * MINUTE_MS;
     if (!validTimestamp(dueAt)) throw new Error("Invalid rehearsal task time");

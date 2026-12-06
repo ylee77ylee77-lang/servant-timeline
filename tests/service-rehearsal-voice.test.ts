@@ -42,11 +42,14 @@ test("first/return cues select the absolute current or next task without changin
 test("voice route checks rehearsal authorization before cache or synthesis and reuses formal cost controls",()=>{
   const api=fs.readFileSync("app/api/voice/route.ts","utf8");
   const page=fs.readFileSync("app/page.tsx","utf8");
-  assert.match(api,/if \(isRehearsal\) \{\s*if \(!await rehearsalAuthorized\(\)\) return rehearsalDenied\(\)/);
+  assert.match(api,/if \(isRehearsal\) \{[\s\S]*?const \[allowed, settings\] = await Promise\.all\(\[rehearsalAuthorized\(\), getGlobalVoiceSettings\(\)\]\);\s*if \(!allowed\) return rehearsalDenied\(\)/);
+  assert.match(api,/if \(isRehearsal && !await rehearsalAuthorized\(\)\) return rehearsalDenied\(\)/);
+  assert.match(api,/const globalSettings = rehearsalSettings \?\? await getGlobalVoiceSettings\(\)/);
   assert.match(api,/get_service_rehearsal_participant_state/);
   assert.match(api,/data\?\.rehearsal\?\.id === rehearsalId/);
   assert.match(api,/data\.formalCheckIn === false/);
-  assert.ok(api.indexOf("if (!await rehearsalAuthorized())")<api.indexOf("const cachedAudioBase64 = await getCachedAudioBase64"));
+  assert.ok(api.indexOf("if (!allowed) return rehearsalDenied()")<api.indexOf("const cachedAudioBase64 = await getCachedAudioBase64"));
+  assert.ok(api.indexOf("if (!allowed) return rehearsalDenied()")>0);
   assert.match(api,/commitMonthlyCharacters\(charCount\)/);
   assert.match(page,/if \(practiceId\) \{[\s\S]*?rehearsalId: practiceId/);
   assert.match(page,/const practiceId = rehearsalVoiceScopeRef\.current/);

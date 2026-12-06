@@ -151,7 +151,7 @@ test("admin has the coordinator startup confirmation and live speech without che
   assert.ok(source.includes('if (nextEnabled && !isAdmin && isCurrentServiceVoiceClosed())'));
   assert.ok(source.includes('if (!isAdmin && isCurrentServiceVoiceClosed())'));
   assert.ok(source.includes('(!isAdmin && checkinStatus === "not_checked_in")'));
-  assert.ok(source.includes('(!isAdmin && (!isServiceType(currentService) || isCurrentServiceVoiceClosed()))'));
+  assert.ok(source.includes('(!isAdmin && !isCoordinator && (!isServiceType(currentService) || isCurrentServiceVoiceClosed()))'));
   assert.ok(api.includes('if (!canUseRegularVoiceWithoutCheckIn(user.roles)) {'));
   assert.ok(api.includes("const isAuthorized = await authorizeRegularVoice(request, user.userId, serviceType);"));
   assert.ok(api.includes("const user = await requireActiveUser(request);"));
@@ -176,4 +176,16 @@ test("admin live speech and return cues are not gated by check-in; coordinator s
   assert.ok(cue.includes('(!isAdmin && checkinStatus === "not_checked_in")'));
   assert.ok(cue.includes('isCurrentServiceVoiceClosed()'));
   assert.ok(!cue.includes("announcedNodesRef.current.add"));
+});
+
+test("fixed startup clip can preload before rehearsal check-in and is independent of service", () => {
+  const source = page();
+  const start = source.indexOf("  const getVoiceStartupCacheKey = () =>");
+  const end = source.indexOf("  const playVoiceStartupConfirmation = async () =>", start);
+  const block = source.slice(start, end);
+  assert.match(block, /fixed\|\$\{createVoiceCacheId\(VOICE_STARTUP_CONFIRMATION, getVoiceProfile\(\)\)\}/);
+  assert.match(block, /!\(isAdmin \|\| isCoordinator \|\| checkinStatus !== "not_checked_in"\)/);
+  assert.match(block, /!isAdmin && !isCoordinator && \(!isServiceType\(currentService\) \|\| isCurrentServiceVoiceClosed\(\)\)/);
+  assert.match(block, /startupTest: true/);
+  assert.doesNotMatch(block, /text: VOICE_STARTUP_CONFIRMATION/);
 });
