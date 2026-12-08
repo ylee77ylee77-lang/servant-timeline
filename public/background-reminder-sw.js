@@ -16,8 +16,10 @@ self.addEventListener("push", event => {
       && ["六晚崇", "主一堂", "主二堂"].includes(payload.service)
       && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
       && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(payload.time);
-    await self.registration.showNotification(rehearsal ? "夏凱納招待｜服事演練" : preview || adminTest ? "夏凱納招待｜測試任務" : "夏凱納招待｜任務提醒", {
-      body: valid ? payload.date + " " + payload.service + " " + payload.time + " 任務到點" + (rehearsal ? "（演練，非正式服事）" : preview ? "（模擬，非正式服事）" : adminTest ? "（管理員測試）" : "") : "請回到招待服事系統確認目前任務。",
+    // The date remains validated in the payload; only the display is concise.
+    // Distinct titles prevent rehearsal, preview and admin tests being confused with live service.
+    await self.registration.showNotification(rehearsal ? "夏凱納招待｜演練提醒" : preview ? "夏凱納招待｜模擬任務" : adminTest ? "夏凱納招待｜測試任務" : "夏凱納招待｜任務提醒", {
+      body: valid ? payload.service + "｜" + payload.time + " 任務到點" : "請回到招待服事系統確認目前任務。",
       icon: "/logo.png",
       tag: valid ? "shekinah-task-" + payload.id : "shekinah-task-reminder",
       // Preserve Apple's existing options. On Android request a single

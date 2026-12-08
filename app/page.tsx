@@ -1657,7 +1657,9 @@ export default function App() {
             const blob = await fetchVoiceBlob(nextText, practiceId, queueController.signal);
             if (!isCurrent() || (practiceId && document.visibilityState !== "visible")) break;
             if (!blob) throw new Error("語音音檔不存在。");
-            if (practiceId && activationTask === null) {
+            // A foreground-return cue uses the existing HTMLAudio path directly.
+            // Scheduled rehearsal reminders retain their chime and pause.
+            if (practiceId && activationTask === null && !isReturnCue) {
               await playSoftDing();
               await queueWait(360);
               if (!isCurrent() || document.visibilityState !== "visible") break;
@@ -3256,11 +3258,12 @@ export default function App() {
       // Dense practice schedules have a cue every minute. The broad
       // imminent-cue guard can suppress every return. Actual due reminders
       // take priority, otherwise keep the one-off return armed until the
-      // queue and foreground audio are ready.
+      // queue is free. The return cue uses HTMLAudio rather than a Web Audio
+      // chime; the independent foreground recovery still resumes AudioContext
+      // for scheduled reminders. The existing one-gesture retry remains.
       if (due.length) {
         rehearsalReturnPendingRef.current = false;
-      } else if (!voiceProcessingRef.current && !voiceQueueRef.current.length
-        && (!voiceAudioContextRef.current || voiceAudioContextRef.current.state === "running")) {
+      } else if (!voiceProcessingRef.current && !voiceQueueRef.current.length) {
         rehearsalReturnPendingRef.current = false;
         announceRehearsalTask(false, "simple", false);
       }

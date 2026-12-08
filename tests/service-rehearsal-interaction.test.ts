@@ -40,7 +40,7 @@ test("independent item writes stay scoped and reconcile only acknowledged entrie
   assert.match(view, /rehearsalCursorSpan\(nodes \?\? \[\], now\)/);
   assert.match(view, /animate-ping/);
 });
-test("external return waits for fresh state and audio, dense schedule no longer suppresses all returns; retry once", () => {
+test("external return waits for fresh state, speaks directly without a chime, and retries once", () => {
   const page = fs.readFileSync("app/page.tsx", "utf8");
   assert.match(page, /rehearsalReturnPendingRef\.current = Boolean\(rehearsalVoiceId && isVoiceEnabled\)/);
   assert.match(page, /respectReminderGuard && nearRehearsalCue/);
@@ -48,7 +48,17 @@ test("external return waits for fresh state and audio, dense schedule no longer 
   assert.match(page, /queueRehearsalSpeech\(text, "return-retry"\)/);
   assert.match(page, /voiceQueueAbortRef\.current\?\.abort\(\)/);
   assert.match(page, /fetchVoiceBlob\(nextText, practiceId, queueController\.signal\)/);
-  assert.match(page, /if \(practiceId && activationTask === null\)/);
+  assert.match(page, /if \(practiceId && activationTask === null && !isReturnCue\) \{\s*await playSoftDing\(\);\s*await queueWait\(360\);/);
+  const start = page.indexOf("  // Use absolute snapshot timestamps, not the weekday or HH:mm of a formal");
+  const end = page.indexOf("  const announceVoiceActivation = () => {", start);
+  assert.ok(start >= 0 && end > start);
+  const schedule = page.slice(start, end);
+  assert.match(schedule, /document\.visibilityState !== "visible" \|\| rehearsal\.checking\) return/);
+  assert.match(schedule, /if \(due\.length\) \{\s*rehearsalReturnPendingRef\.current = false;/);
+  assert.match(schedule, /else if \(!voiceProcessingRef\.current && !voiceQueueRef\.current\.length\) \{\s*rehearsalReturnPendingRef\.current = false;\s*announceRehearsalTask\(false, "simple", false\)/);
+  assert.doesNotMatch(schedule, /voiceAudioContextRef\.current\.state/);
+  // Formal reminders keep the original path and delay.
+  assert.match(page, /if \(!practiceId && activationTask === null\) \{\s*await playSoftDing\(\);\s*await queueWait\(360\);/);
 });
 
 test("both modes use one activation playback path while rehearsal tasks retain their request scope", () => {

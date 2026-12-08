@@ -184,7 +184,7 @@ test("Android rollout is server-gated for config, registration and transport; di
 test("notification worker requests Android vibration without changing Apple options or payload", async () => {
   const source = fs.readFileSync("public/background-reminder-sw.js", "utf8");
   const payload = JSON.parse(makeReminderPayload({ ...cue, rehearsal: true }));
-  async function render(userAgent: string) {
+  async function render(userAgent: string, notificationPayload: unknown = payload) {
     type PushEventFixture = { data: { json: () => unknown }; waitUntil: (value: Promise<unknown>) => void };
     const handlers = new Map<string, (event: PushEventFixture) => void>();
     const notifications: Array<{ title: string; body: string; tag: string; icon: string; vibrate?: number[] }> = [];
@@ -199,7 +199,7 @@ test("notification worker requests Android vibration without changing Apple opti
     let pending: Promise<unknown> | undefined;
     const handle = handlers.get("push");
     assert.ok(handle);
-    handle({ data: { json: () => payload }, waitUntil: value => { pending = value; } });
+    handle({ data: { json: () => notificationPayload }, waitUntil: value => { pending = value; } });
     assert.ok(pending);
     await pending;
     assert.equal(notifications.length, 1);
@@ -207,12 +207,25 @@ test("notification worker requests Android vibration without changing Apple opti
   }
   const ios = await render("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15");
   const android = await render("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/145.0.0.0");
-  assert.equal(ios.title, "夏凱納招待｜服事演練");
-  assert.equal(ios.body, "2030-01-06 主一堂 09:30 任務到點（演練，非正式服事）");
+  assert.equal(ios.title, "夏凱納招待｜演練提醒");
+  assert.equal(ios.body, "主一堂｜09:30 任務到點");
   assert.equal(ios.tag, "shekinah-task-" + cue.delivery_id);
   assert.equal(ios.icon, "/logo.png");
   assert.equal(Object.hasOwn(ios, "vibrate"), false);
   assert.deepEqual(android, { ...ios, vibrate: [200] });
+  // Keep all four alert types distinguishable without a duplicate date or suffix.
+  for (const [kind, title] of [
+    ["service-task-reminder", "夏凱納招待｜任務提醒"],
+    ["service-task-reminder-rehearsal", "夏凱納招待｜演練提醒"],
+    ["service-task-reminder-admin-test", "夏凱納招待｜測試任務"],
+    ["service-task-reminder-preview", "夏凱納招待｜模擬任務"],
+  ]) {
+    const result = await render("iPhone", { ...payload, kind });
+    assert.deepEqual(result, { ...ios, title });
+  }
+  const invalid = await render("iPhone", { ...payload, date: "invalid", service: "untrusted" });
+  assert.equal(invalid.body, "請回到招待服事系統確認目前任務。");
+  assert.equal(invalid.tag, "shekinah-task-reminder");
 });
 
 test("transient Android optional configuration failure preserves consent rather than treating it as rollout off", () => {
