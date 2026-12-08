@@ -6,11 +6,13 @@ const page = () => fs.readFileSync("app/page.tsx", "utf8");
 
 test("formal reminder preempts both pending and currently playing startup audio", () => {
   const source = page();
-  const start = source.indexOf('  const speak = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {');
+  const start = source.indexOf('  const speak = (text: string, kind: VoiceCueKind = "regular") => {');
   const end = source.indexOf("  const testPreviewDeviceTone = async", start);
   assert.ok(start >= 0 && end > start);
   const speak = source.slice(start, end);
   assert.match(speak, /stopVoiceStartupConfirmation\(\);\s*voiceQueueRef\.current\.push\(cleanText\);\s*void processVoiceQueue\(\)/);
+  assert.match(speak, /if \(shouldSupersedeQueuedVoiceCue\(returnCueKindRef\.current\)\) \{[\s\S]*?voiceQueueRef\.current = voiceQueueRef\.current\.filter/);
+  assert.match(speak, /returnCueKindRef\.current = kind/);
 
   const cancel = source.slice(
     source.indexOf("  const stopVoiceStartupConfirmation = useCallback(() => {"),

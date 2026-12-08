@@ -49,7 +49,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getPublicSupabaseConfig } from '@/lib/supabase/config';
 import { isServiceType, SERVICE_TYPES, STATION_OPTIONS_BY_SERVICE } from '@/lib/services/catalog';
 import { getServiceActivationState, isLeadServiceOpen } from '@/lib/services/service-activation';
-import { VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation } from '@/lib/voice/startup-confirmation';
+import { VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation, shouldSupersedeQueuedVoiceCue, type VoiceCueKind } from '@/lib/voice/startup-confirmation';
 import { rehearsalVoiceCues, dueRehearsalCues, nearRehearsalCue, selectRehearsalTask, rehearsalSpeechNode, dueRehearsalVibrationBlocks } from '@/lib/voice/rehearsal-cues';
 import { beginVoicePlayback, beginVoiceCapture, refreshVoicePlaybackMode } from '@/lib/voice/ios-audio-session';
 import {
@@ -448,6 +448,7 @@ export default function App() {
   const firstCheckinTimelineIntroServiceRef = useRef<string | null>(null);
   const [returnCueRetryText, setReturnCueRetryText] = useState<string | null>(null);
   const returnCueQueuedTextRef = useRef<string | null>(null);
+  const returnCueKindRef = useRef<VoiceCueKind | null>(null);
   const returnCueRetryCountRef = useRef(0);
 
   // 語音快取版本：只更新語音 Cache Storage，不會清除 localStorage 的個人提醒設定。
@@ -1127,6 +1128,7 @@ export default function App() {
     firstCheckinTimelineIntroServiceRef.current = null;
     setReturnCueRetryText(null);
     returnCueQueuedTextRef.current = null;
+    returnCueKindRef.current = null;
     returnCueRetryCountRef.current = 0;
     voiceQueueRef.current = [];
     const audio = voiceHtmlAudioRef.current;
@@ -1668,6 +1670,7 @@ export default function App() {
           }
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
             returnCueQueuedTextRef.current = null;
+            returnCueKindRef.current = null;
             setReturnCueRetryText(null);
           }
           await queueWait(850);
@@ -1675,6 +1678,7 @@ export default function App() {
           if (!isCurrent()) break;
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
             returnCueQueuedTextRef.current = null;
+            returnCueKindRef.current = null;
             // iOS may refuse a resumed PWA's media play() until another
             // gesture. Preserve only this cue for one deliberate retry;
             // network/server errors must not cause unbounded announcements.
@@ -1720,23 +1724,28 @@ export default function App() {
   const processVoiceQueueRef = useRef(processVoiceQueue);
   useEffect(() => { processVoiceQueueRef.current = processVoiceQueue; });
 
-  const speak = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {
+  const speak = (text: string, kind: VoiceCueKind = "regular") => {
     if (rehearsalMode || rehearsalVoiceScopeRef.current) return;
     const cleanText = String(text || "").trim();
     const billableCleanText = cleanTextForTtsBilling(cleanText);
     if (!billableCleanText) return;
     if (kind !== "regular") {
-      if (kind === "return") returnCueRetryCountRef.current = 0;
+      if (kind === "return" || kind === "activation") returnCueRetryCountRef.current = 0;
       returnCueQueuedTextRef.current = cleanText;
+      returnCueKindRef.current = kind;
       setReturnCueRetryText(null);
     } else {
-      // Formal announcements supersede a queued or deferred return cue.
+      // Scheduled speech may replace an optional return, never an explicit
+      // activation pair. Enqueue it normally after the active pair.
       setReturnCueRetryText(null);
-      const previousReturnCue = returnCueQueuedTextRef.current;
-      if (previousReturnCue !== null) {
-        voiceQueueRef.current = voiceQueueRef.current.filter(item => item !== previousReturnCue);
+      if (shouldSupersedeQueuedVoiceCue(returnCueKindRef.current)) {
+        const previousReturnCue = returnCueQueuedTextRef.current;
+        if (previousReturnCue !== null) {
+          voiceQueueRef.current = voiceQueueRef.current.filter(item => item !== previousReturnCue);
+        }
+        returnCueQueuedTextRef.current = null;
+        returnCueKindRef.current = null;
       }
-      returnCueQueuedTextRef.current = null;
     }
 
     // 真正人聲由 /api/voice 產生 MP3，前端以版本化 Cache Storage 與 Web Audio 預載播放。
@@ -3190,18 +3199,20 @@ export default function App() {
     onTime: personalSettings.reminderNowEnabled,
   });
 
-  const queueRehearsalSpeech = (text: string, kind: "regular" | "return" | "return-retry" = "regular") => {
+  const queueRehearsalSpeech = (text: string, kind: VoiceCueKind = "regular") => {
     if (!rehearsalVoiceId || rehearsalVoiceScopeRef.current !== rehearsalVoiceId
       || !rehearsal.current?.checkedInAt || document.visibilityState !== "visible") return;
     const clean = cleanTextForTtsBilling(text);
     if (!clean) return;
     if (kind !== "regular") {
       returnCueQueuedTextRef.current = clean;
-      if (kind === "return") returnCueRetryCountRef.current = 0;
+      returnCueKindRef.current = kind;
+      if (kind === "return" || kind === "activation") returnCueRetryCountRef.current = 0;
       setReturnCueRetryText(null);
-    } else if (returnCueQueuedTextRef.current) {
+    } else if (returnCueQueuedTextRef.current && shouldSupersedeQueuedVoiceCue(returnCueKindRef.current)) {
       voiceQueueRef.current = voiceQueueRef.current.filter(item => item !== returnCueQueuedTextRef.current);
       returnCueQueuedTextRef.current = null;
+      returnCueKindRef.current = null;
       setReturnCueRetryText(null);
     }
     stopVoiceStartupConfirmation();
@@ -3209,17 +3220,19 @@ export default function App() {
     void processVoiceQueue();
   };
 
-  const announceRehearsalTask = (intro: boolean, detail: ReminderDetailLevel, respectReminderGuard = true) => {
+  const announceRehearsalTask = (trigger: "activation" | "first-entry" | "foreground", detail: ReminderDetailLevel) => {
     if (!rehearsal.current || !rehearsalVoiceId) return;
     const now = Date.now();
     const cues = rehearsalVoiceCues(rehearsal.current, rehearsalCueSettings());
-    const selected = respectReminderGuard && nearRehearsalCue(cues, now) ? null : selectRehearsalTask(rehearsal.current.nodes, now);
+    // Only automatic first-entry retains the imminent-reminder guard.
+    // A manual ON must select the eligible task even within that window.
+    const selected = trigger === "first-entry" && nearRehearsalCue(cues, now) ? null : selectRehearsalTask(rehearsal.current.nodes, now);
     const speech = selected ? buildReminderSpeechText(
       rehearsalSpeechNode(selected.node), selected.kind === "current" ? "now" : "pre5",
       detail, null, selected.kind
     ) : "";
-    const text = intro ? buildFirstCheckinTimelineSpeech(speech, VOICE_STARTUP_CONFIRMATION) || VOICE_STARTUP_CONFIRMATION : speech;
-    if (text) queueRehearsalSpeech(text, "return");
+    const text = trigger !== "foreground" ? buildFirstCheckinTimelineSpeech(speech, VOICE_STARTUP_CONFIRMATION) || VOICE_STARTUP_CONFIRMATION : speech;
+    if (text) queueRehearsalSpeech(text, trigger === "activation" ? "activation" : "return");
   };
 
   const applyRehearsalVoicePreference = (enabled: boolean) => {
@@ -3231,7 +3244,7 @@ export default function App() {
     }
     if (rehearsal.current?.checkedInAt) rehearsalFirstEntryRef.current = rehearsalVoiceId + ":" + rehearsal.current.checkedInAt;
     void requestVoiceWakeLock();
-    announceRehearsalTask(true, personalSettings.voiceDetailLevel);
+    announceRehearsalTask("activation", personalSettings.voiceDetailLevel);
   };
 
   // Use absolute snapshot timestamps, not the weekday or HH:mm of a formal
@@ -3253,7 +3266,7 @@ export default function App() {
     if (activeTab === "timeline" && rehearsalFirstEntryRef.current !== entry) {
       rehearsalFirstEntryRef.current = entry;
       rehearsalReturnPendingRef.current = false;
-      announceRehearsalTask(true, "simple");
+      announceRehearsalTask("first-entry", "simple");
     } else if (activeTab === "timeline" && rehearsalReturnPendingRef.current) {
       // Dense practice schedules have a cue every minute. The broad
       // imminent-cue guard can suppress every return. Actual due reminders
@@ -3265,7 +3278,7 @@ export default function App() {
         rehearsalReturnPendingRef.current = false;
       } else if (!voiceProcessingRef.current && !voiceQueueRef.current.length) {
         rehearsalReturnPendingRef.current = false;
-        announceRehearsalTask(false, "simple", false);
+        announceRehearsalTask("foreground", "simple");
       }
     }
   }, [currentDate, rehearsalVoiceId, rehearsal.current, rehearsal.checking, activeTab, isVoiceEnabled, personalSettingsLoaded,
@@ -3273,23 +3286,14 @@ export default function App() {
     personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds, personalSettings.voiceDetailLevel]);
 
   const announceVoiceActivation = () => {
-    if (rehearsalMode) { announceRehearsalTask(true, personalSettings.voiceDetailLevel); return; }
+    if (rehearsalMode) { announceRehearsalTask("activation", personalSettings.voiceDetailLevel); return; }
     const mayAnnounceTasks = isServiceType(currentService)
       && (isAdmin || (checkinStatus !== "not_checked_in" && !isCurrentServiceVoiceClosed()))
       && showLiveTimeline && !isLoading;
     const now = new Date();
-    const leadSeconds = getReminderLeadSeconds(
-      personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds
-    );
-    const formalReminderImminent = mayAnnounceTasks
-      && (!isAdmin || !isCurrentServiceVoiceClosed())
-      && isNearFormalVoiceReminder(
-        filteredNodes, now, leadSeconds,
-        personalSettings.reminderPre5Enabled, personalSettings.reminderNowEnabled
-      );
-    const selected = mayAnnounceTasks && !formalReminderImminent
-      ? selectReturnCueTask(filteredNodes, now)
-      : null;
+    // Manual activation is an explicit request, not a best-effort return.
+    // Scheduled reminders keep their own due time and deduplication.
+    const selected = mayAnnounceTasks ? selectReturnCueTask(filteredNodes, now) : null;
 
     // A spoken activation already fulfills any first-entry greeting armed by
     // this check-in. Do not replay it when the user later opens the timeline.
@@ -3305,7 +3309,7 @@ export default function App() {
         selected.task, selected.kind === "current" ? "now" : "pre5",
         personalSettings.voiceDetailLevel, null, selected.kind
       );
-      speak(buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION), "return");
+      speak(buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION), "activation");
       return;
     }
 
@@ -3313,7 +3317,7 @@ export default function App() {
     // If a formal announcement is already in flight, queue confirmation
     // behind it instead of overlapping or silently dropping the activation.
     if (voiceProcessingRef.current || voiceQueueRef.current.length > 0) {
-      speak(VOICE_STARTUP_CONFIRMATION, "return");
+      speak(VOICE_STARTUP_CONFIRMATION, "activation");
     } else {
       void playVoiceStartupConfirmation();
     }

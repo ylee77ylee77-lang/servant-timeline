@@ -13,7 +13,7 @@ const route = () => fs.readFileSync("app/api/voice/route.ts", "utf8");
 test("startup announcement is always the same short phrase", () => {
   assert.equal(VOICE_STARTUP_CONFIRMATION, "語音助理已開啟。");
   const source = page();
-  assert.match(source, /import \{ VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation \}/);
+  assert.match(source, /import \{ VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation, shouldSupersedeQueuedVoiceCue, type VoiceCueKind \}/);
   assert.ok(!source.includes("buildVoiceReminderStatusText"));
   assert.ok(!source.includes("getNextReminderInfo"));
   assert.ok(route().includes("isStartupTest ? VOICE_STARTUP_CONFIRMATION : normalizeSpeechText(body.text)"));

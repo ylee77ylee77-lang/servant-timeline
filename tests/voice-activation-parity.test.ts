@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { playPreloadedVoiceActivation, splitVoiceActivation, VOICE_STARTUP_CONFIRMATION } from "../lib/voice/startup-confirmation.ts";
+import { playPreloadedVoiceActivation, splitVoiceActivation, VOICE_STARTUP_CONFIRMATION, shouldSupersedeQueuedVoiceCue } from "../lib/voice/startup-confirmation.ts";
 
 test("only the exact fixed greeting may use the cached activation clip", () => {
   assert.equal(splitVoiceActivation(VOICE_STARTUP_CONFIRMATION), "");
@@ -54,3 +54,28 @@ test("scheduled reminder supersedes task cue, denial never plays task, empty tas
   await playPreloadedVoiceActivation({ ...base, taskText: "", loadTask: async () => { throw Error("must not load"); } });
   assert.deepEqual(played, ["intro", "intro", "intro"]);
 });
+
+for (const mode of ["formal", "rehearsal"]) {
+  test(mode + ": an imminent scheduled reminder cannot remove an explicit activation task", async () => {
+    const played: string[] = [];
+    let wanted = true;
+    let finishIntro!: () => void;
+    let resolveTask!: (clip: string) => void;
+    const run = playPreloadedVoiceActivation({
+      confirmation: "intro", taskText: "task",
+      loadTask: async () => new Promise<string>(resolve => { resolveTask = resolve; }),
+      play: async clip => {
+        played.push(clip);
+        if (clip === "intro") await new Promise<void>(resolve => { finishIntro = resolve; });
+      },
+      isCurrent: () => true, taskStillWanted: () => wanted, onConfirmationComplete: () => {},
+    });
+    if (shouldSupersedeQueuedVoiceCue("activation")) wanted = false;
+    resolveTask("task clip");
+    finishIntro();
+    await run;
+    assert.deepEqual(played, ["intro", "task clip"]);
+    assert.equal(shouldSupersedeQueuedVoiceCue("return"), true);
+    assert.equal(shouldSupersedeQueuedVoiceCue("return-retry"), true);
+  });
+}

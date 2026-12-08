@@ -43,8 +43,11 @@ test("independent item writes stay scoped and reconcile only acknowledged entrie
 test("external return waits for fresh state, speaks directly without a chime, and retries once", () => {
   const page = fs.readFileSync("app/page.tsx", "utf8");
   assert.match(page, /rehearsalReturnPendingRef\.current = Boolean\(rehearsalVoiceId && isVoiceEnabled\)/);
-  assert.match(page, /respectReminderGuard && nearRehearsalCue/);
-  assert.match(page, /announceRehearsalTask\(false, "simple", false\)/);
+  assert.match(page, /trigger === "first-entry" && nearRehearsalCue/);
+  assert.match(page, /announceRehearsalTask\("foreground", "simple"\)/);
+  assert.match(page, /announceRehearsalTask\("activation", personalSettings\.voiceDetailLevel\)/);
+  assert.match(page, /queueRehearsalSpeech\(text, trigger === "activation" \? "activation" : "return"\)/);
+  assert.match(page, /else if \(returnCueQueuedTextRef\.current && shouldSupersedeQueuedVoiceCue\(returnCueKindRef\.current\)\)/);
   assert.match(page, /queueRehearsalSpeech\(text, "return-retry"\)/);
   assert.match(page, /voiceQueueAbortRef\.current\?\.abort\(\)/);
   assert.match(page, /fetchVoiceBlob\(nextText, practiceId, queueController\.signal\)/);
@@ -55,7 +58,7 @@ test("external return waits for fresh state, speaks directly without a chime, an
   const schedule = page.slice(start, end);
   assert.match(schedule, /document\.visibilityState !== "visible" \|\| rehearsal\.checking\) return/);
   assert.match(schedule, /if \(due\.length\) \{\s*rehearsalReturnPendingRef\.current = false;/);
-  assert.match(schedule, /else if \(!voiceProcessingRef\.current && !voiceQueueRef\.current\.length\) \{\s*rehearsalReturnPendingRef\.current = false;\s*announceRehearsalTask\(false, "simple", false\)/);
+  assert.match(schedule, /else if \(!voiceProcessingRef\.current && !voiceQueueRef\.current\.length\) \{\s*rehearsalReturnPendingRef\.current = false;\s*announceRehearsalTask\("foreground", "simple"\)/);
   assert.doesNotMatch(schedule, /voiceAudioContextRef\.current\.state/);
   // Formal reminders keep the original path and delay.
   assert.match(page, /if \(!practiceId && activationTask === null\) \{\s*await playSoftDing\(\);\s*await queueWait\(360\);/);
