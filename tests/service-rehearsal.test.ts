@@ -26,15 +26,32 @@ test("manual start determines a copied timeline without imposing a session deadl
   assert.equal(p.startsAt, start);
   assert.equal("expiresAt" in p, false);
   assert.deepEqual(p.blocks.map(b => b.sourceNodeIds), [["a", "b"], ["c"], ["d"]]);
-  assert.deepEqual(p.blocks.map(b => b.dueAt), [start + 6 * minute, start + 8 * minute, start + 10 * minute]);
+  assert.deepEqual(p.blocks.map(b => b.dueAt), [start + 3 * minute, start + 5 * minute, start + 7 * minute]);
   assert.equal(JSON.stringify(nodes), original);
+});
+
+test("every start-second keeps the first rehearsal task within three minutes without changing reminder preferences", () => {
+  for (let second = 0; second < 60; second++) {
+    const started = start + second * 1000;
+    const p = buildRehearsalPlan({ serviceType, startsAt: started, nodes });
+    const first = p.blocks[0].dueAt;
+    assert.equal(first % minute, 0);
+    assert.ok(first - started > 2 * minute);
+    assert.ok(first - started <= 3 * minute);
+    assert.equal(p.blocks[1].dueAt - first, 2 * minute);
+    assert.equal(p.blocks[2].dueAt - p.blocks[1].dueAt, 2 * minute);
+    const w = { startsAt: started, endedAt: null };
+    assert.equal(rehearsalReminderDueAt(w, first, 300), null);
+    assert.equal(rehearsalReminderDueAt(w, first, 60), first - minute);
+    assert.equal(rehearsalReminderDueAt(w, first, 0), first);
+  }
 });
 
 test("long timelines retain every block without a 15-60 minute session limit", () => {
   const dense = Array.from({ length: 80 }, (_, i) => ({ id: String(i), time: String(8 + Math.floor(i / 60)).padStart(2, "0") + ":" + String(i % 60).padStart(2, "0"), sort_order: i }));
   const p = buildRehearsalPlan({ serviceType, startsAt: start, nodes: dense });
   assert.equal(p.blocks.length, dense.length);
-  assert.deepEqual(p.blocks.map(b => b.dueAt), dense.map((_, i) => start + (6 + i * 2) * minute));
+  assert.deepEqual(p.blocks.map(b => b.dueAt), dense.map((_, i) => start + (3 + i * 2) * minute));
   assert.ok(p.blocks.at(-1)!.dueAt > start + 60 * minute);
 });
 
@@ -52,7 +69,8 @@ test("absolute time crosses midnight; only the manual end closes the session", (
   const p = buildRehearsalPlan({ serviceType, startsAt: Date.parse("2026-11-27T23:55:00+08:00"), nodes });
   const w = { startsAt: p.startsAt, endedAt: null };
   assert.equal(rehearsalReminderDueAt(w, p.blocks[0].dueAt, 420), null);
-  assert.equal(rehearsalReminderDueAt(w, p.blocks[1].dueAt, 315), p.blocks[1].dueAt - 315_000);
+  assert.equal(rehearsalReminderDueAt(w, p.blocks[1].dueAt, 315), null);
+  assert.equal(rehearsalReminderDueAt(w, p.blocks[2].dueAt, 315), p.blocks[2].dueAt - 315_000);
   assert.equal(rehearsalReminderDueAt(w, p.blocks[2].dueAt, 0), p.blocks[2].dueAt);
   assert.equal(rehearsalReminderDueAt({ ...w, endedAt: p.startsAt + 2 * minute }, p.blocks[2].dueAt, 0), null);
   assert.equal(isRehearsalOpen(w, p.startsAt - 1), false);
@@ -102,8 +120,13 @@ test("unknown action is denied; the start timestamp is exact and tasks align to 
   assert.equal(rehearsalDenial(f, "unknown" as RehearsalAction), "action");
   const p = buildRehearsalPlan({ serviceType, startsAt: start + 25, nodes: [nodes[0]] });
   assert.equal(p.startsAt, start + 25);
-  assert.equal(p.blocks[0].dueAt, start + 7 * minute);
-  assert.equal(rehearsalReminderDueAt({ startsAt: p.startsAt, endedAt: null }, p.blocks[0].dueAt, 300), start + 2 * minute);
+  assert.equal(p.blocks[0].dueAt, start + 3 * minute);
+  assert.ok(p.blocks[0].dueAt - p.startsAt <= 3 * minute);
+  assert.equal(rehearsalReminderDueAt({ startsAt: p.startsAt, endedAt: null }, p.blocks[0].dueAt, 300), null);
+  assert.equal(rehearsalReminderDueAt({ startsAt: p.startsAt, endedAt: null }, p.blocks[0].dueAt, 60), start + 2 * minute);
+  const late = buildRehearsalPlan({ serviceType, startsAt: start + minute - 1, nodes: [nodes[0]] });
+  assert.ok(late.blocks[0].dueAt - late.startsAt > 2 * minute);
+  assert.ok(late.blocks[0].dueAt - late.startsAt <= 3 * minute);
 });
 
 test("participants stay eligible after the final block and beyond 60 minutes until manual end", () => {

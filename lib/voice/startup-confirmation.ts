@@ -1,5 +1,13 @@
 export const VOICE_STARTUP_CONFIRMATION = "語音助理已開啟。";
 
+export type VoiceCueKind = "regular" | "return" | "return-retry" | "activation";
+
+/** Scheduled speech can replace a best-effort return cue, but never the
+ * explicit OFF -> ON confirmation and its task in the serialized queue. */
+export function shouldSupersedeQueuedVoiceCue(kind: VoiceCueKind | null): boolean {
+  return kind !== "activation";
+}
+
 export function canTestVoiceBeforeCheckIn(roles: readonly string[]) {
   return roles.includes("coordinator") || roles.includes("admin");
 }

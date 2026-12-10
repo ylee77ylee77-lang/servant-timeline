@@ -224,7 +224,8 @@ try {
   ]);
   equal(pair.reduce((sum, v) => sum + v.accepted, 0), 1, "Concurrent delivery deduplication");
   equal(notifications.length, 1, "Exactly one notification");
-  equal(notifications[0].body, day + " 主一堂 09:30 任務到點", "Worker display");
+  equal(notifications[0].title, "夏凱納招待｜任務提醒", "Formal worker title");
+  equal(notifications[0].body, "主一堂｜09:30 任務到點", "Worker display");
   equal((await dispatchBackgroundReminders(store(due), sender(due))).accepted, 0, "No replay");
   stages.push("concurrent REST claim/take, actual RFC8291 decrypt, actual worker notification");
 
@@ -298,7 +299,8 @@ try {
     dispatchBackgroundReminders(testStore(testDue),testSender),
   ]);
   equal(testPair.reduce((sum,x)=>sum+x.accepted,0),1,"Admin test concurrent dispatch");
-  equal(notifications.at(-1).body,testDay+" 六晚崇 19:00 任務到點（管理員測試）","Test-only worker display");
+  equal(notifications.at(-1).title,"夏凱納招待｜測試任務","Admin-test worker title");
+  equal(notifications.at(-1).body,"六晚崇｜19:00 任務到點","Test-only worker display");
   equal(notifications.length,2,"No duplicate test notification");
   equal((await rpc("claim_background_task_reminders",{p_at:testDue,p_limit:50})).length,0,"Formal dispatch still closed on Thursday");
   const testClaims=await testStore(testNext).claim(50);
@@ -400,8 +402,8 @@ try {
   ]);
   equal(rehearsalPair.reduce((s,x)=>s+x.accepted,0),2,"Concurrent rehearsal dispatch exactly once per device");
   equal(notifications.length,beforeNotifications+2,"Exactly two rehearsal worker notifications");
-  equal(notifications.at(-1).title,"夏凱納招待｜服事演練","Rehearsal worker title");
-  assert.ok(notifications.at(-1).body.endsWith("（演練，非正式服事）"),"Rehearsal worker marker");
+  equal(notifications.at(-1).title,"夏凱納招待｜演練提醒","Rehearsal worker title");
+  assert.match(notifications.at(-1).body,/^(六晚崇|主一堂|主二堂)｜(?:[01]\d|2[0-3]):[0-5]\d 任務到點$/,"Rehearsal worker concise display");
 
   // Simulate 60 device bindings across two authenticated accounts. This
   // verifies the 50-claim batch limit and the next 10 within the allowed

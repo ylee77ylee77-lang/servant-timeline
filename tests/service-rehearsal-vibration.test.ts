@@ -48,7 +48,7 @@ test("rehearsal uses the existing permission, worker, signed dispatcher and isol
   assert.match(dispatcher,/finish_rehearsal_reminder/);
   assert.match(browser,/action: "register-rehearsal", rehearsalId: input.rehearsalId/);
   assert.match(browser,/action: "disable-rehearsal", endpoint: sub.endpoint/);
-  assert.match(read("public/background-reminder-sw.js"),/夏凱納招待｜服事演練/);
+  assert.match(read("public/background-reminder-sw.js"),/夏凱納招待｜演練提醒/);
   assert.match(page,/dueRehearsalVibrationBlocks\(rehearsal.current/);
   assert.match(page,/isAppleMobile\(\)\) return;/);
 });

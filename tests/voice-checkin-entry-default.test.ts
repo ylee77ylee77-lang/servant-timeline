@@ -163,7 +163,7 @@ test("manual ON from either control says activation then eligible task without o
   assert.ok(activation.includes("personalSettings.voiceDetailLevel, null, selected.kind"));
   assert.ok(!activation.includes('getTaskCueDetailLevel("foreground"'), "activation must not be forced simple");
   assert.ok(activation.includes("buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION)"));
-  assert.ok(activation.includes('speak(buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION), "return")'));
+  assert.ok(activation.includes('speak(buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION), "activation")'));
   assert.ok(!activation.includes("void playVoiceStartupConfirmation();\n      speak("), "no overlapping independent players");
   assert.ok(activation.includes("firstCheckinTimelineCueServiceRef.current = null"), "no duplicate greeting on first timeline visit");
 });
@@ -177,9 +177,10 @@ test("manual ON respects normal check-in scope; no task retains the fixed startu
   assert.ok(activation.includes('checkinStatus !== "not_checked_in" && !isCurrentServiceVoiceClosed()'));
   assert.ok(activation.includes("isAdmin ||"));
   assert.ok(activation.includes("showLiveTimeline && !isLoading"));
-  assert.ok(activation.includes("isNearFormalVoiceReminder("));
+  assert.ok(!activation.includes("isNearFormalVoiceReminder("), "manual activation must not drop the task near a scheduled reminder");
+  assert.ok(activation.includes("const selected = mayAnnounceTasks ? selectReturnCueTask(filteredNodes, now) : null"));
   assert.ok(activation.includes("void playVoiceStartupConfirmation()"), "fixed cached confirmation when no task");
-  assert.ok(activation.includes("speak(VOICE_STARTUP_CONFIRMATION, \"return\")"), "queue behind an existing announcement");
+  assert.ok(activation.includes("speak(VOICE_STARTUP_CONFIRMATION, \"activation\")"), "queue behind an existing announcement");
   assert.ok(activation.includes("voiceProcessingRef.current || voiceQueueRef.current.length > 0"));
   assert.ok(!activation.includes("setCheckinStatus("));
   assert.ok(!activation.includes("setCheckedInService("));

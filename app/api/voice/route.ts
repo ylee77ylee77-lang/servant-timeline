@@ -833,8 +833,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let rehearsalSettings: Awaited<ReturnType<typeof getGlobalVoiceSettings>> | undefined;
     if (isRehearsal) {
-      if (!await rehearsalAuthorized()) return rehearsalDenied();
+      // Read only global TTS configuration concurrently with the initial
+      // rehearsal authorization. Never fetch audio or synthesize until
+      // authorized, and still recheck authorization before returning audio.
+      const [allowed, settings] = await Promise.all([rehearsalAuthorized(), getGlobalVoiceSettings()]);
+      if (!allowed) return rehearsalDenied();
+      rehearsalSettings = settings;
     } else if (!isPreview && !startupMaySkipCheckIn && isServiceType(serviceType)) {
       const current = await ensureCurrentServices();
       const leadScope = await getLeadCheckInScope(request, user, current.services
@@ -875,7 +881,7 @@ export async function POST(request: NextRequest) {
 
     }
 
-    const globalSettings = await getGlobalVoiceSettings();
+    const globalSettings = rehearsalSettings ?? await getGlobalVoiceSettings();
     const voiceProfile = resolveVoiceProfile(body.voiceProfile, globalSettings, isPreview);
     const profile = VOICE_PROFILE_MAP[voiceProfile];
     const previewTuning = isPreview && body.voiceTuning ? body.voiceTuning : null;
