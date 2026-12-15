@@ -37,9 +37,10 @@ begin
  select r.device_id into dev from public.register_admin_timeline_reminder_device(a,sa,'六晚崇',ep,repeat('A',87),repeat('B',22),opt) r;
  if dev is null then raise exception 'Admin must register on Thursday without check-in'; end if;
  if exists(select 1 from public.service_check_ins where user_id=a) then raise exception 'Test must not create check-ins'; end if;
- if exists(select 1 from background_reminder_private.admin_test_candidates('2030-01-03 18:30:05+08'))
- or exists(select 1 from background_reminder_private.admin_test_candidates('2030-01-03 18:40:05+08'))
- then raise exception 'First and inactive blocks must not fire'; end if;
+ if (select count(*) from background_reminder_private.admin_test_candidates('2030-01-03 18:30:05+08') c where c.device_id=dev)<>1
+ then raise exception 'First eligible block must fire once'; end if;
+ if exists(select 1 from background_reminder_private.admin_test_candidates('2030-01-03 18:40:05+08'))
+ then raise exception 'Inactive blocks must not fire'; end if;
  if (select count(*) from background_reminder_private.admin_test_candidates(due) where device_id=dev)<>1
  or not background_reminder_private.should_dispatch(due) then raise exception 'Expected one weekday cue'; end if;
  select c.delivery_id into delivery from public.claim_admin_timeline_reminders(due,50)c;

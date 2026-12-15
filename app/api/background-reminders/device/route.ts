@@ -5,6 +5,7 @@ import { isServiceType } from "@/lib/services/catalog";
 import { isUuid } from "@/lib/services/check-in";
 import { getBackgroundPushConfig, getAdminTimelinePushConfig, getRehearsalPushConfig, backgroundRemindersEnabledEnvironment, androidBackgroundPushEnabled } from "@/lib/notifications/background-config";
 import { getVerifiedSessionId, isAllowedPushEndpoint, parsePushSubscription } from "@/lib/notifications/background-push";
+import { handleVersionedBindingRequest } from "@/lib/notifications/binding-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,6 +64,17 @@ export async function POST(request: NextRequest) {
     if (!raw || typeof raw !== "object") return reply({ error: "請求內容無效。" }, 400);
     const body = raw as { action?: unknown; subscription?: unknown; endpoint?: unknown; serviceType?: unknown; rehearsalId?: unknown };
     const db = getSupabaseAdminClient();
+    if (body.action === "binding-state" || body.action === "sync-binding") {
+      const sessionId = getVerifiedSessionId(request.headers.get("authorization"), user.userId);
+      if (!sessionId) return reply({ error: "登入階段已失效，請重新登入。" }, 401);
+      const result = await handleVersionedBindingRequest(raw, {
+        userId: user.userId, sessionId, roles: user.roles,
+        formalEnabled: !!getBackgroundPushConfig(), adminTestEnabled: !!getAdminTimelinePushConfig(),
+        rehearsalEnabled: !!getRehearsalPushConfig(), androidEnabled: androidBackgroundPushEnabled(),
+        rpc: (name, parameters) => db.rpc(name, parameters),
+      });
+      return reply(result.body, result.status);
+    }
     if (body.action === "disable-rehearsal") {
       if (!isAllowedPushEndpoint(body.endpoint, true)) return reply({ error: "訂閱資料無效。" }, 400);
       const { error } = await db.rpc("disable_rehearsal_reminder_device", { p_user_id: user.userId, p_endpoint: body.endpoint });

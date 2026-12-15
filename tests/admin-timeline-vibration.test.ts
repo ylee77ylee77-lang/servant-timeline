@@ -27,6 +27,9 @@ test("admin test is independently gated and only authorized by server", () => {
   assert.match(route,/adminTest && !user.roles.includes\("admin"\)/);
   assert.match(config,/ENABLE_ADMIN_TIMELINE_VIBRATION_TEST === "true"/);
   assert.match(config,/VERCEL_ENV === "production"/);
-  assert.match(page,/adminTestService: isAdmin && !rehearsalMode && activeTab === "timeline" \? currentService : ""/);
-  assert.match(hook,/allowPreview \? await getBackgroundDeviceConfig\(accessToken, true\)/);
+  assert.match(page,/adminTestService: isAdmin && !rehearsalMode && adminReminderSelection.userId === session.user.id/);
+  assert.match(page,/setAdminReminderSelection\(\{ userId: session.user.id, serviceType: completedTestCheckIn \}\)/);
+  assert.doesNotMatch(page,/adminTestService:.*activeTab/);
+  assert.match(hook,/allowPreview \? getBackgroundDeviceConfig\(accessToken, true\)/);
+  assert.match(hook,/resolveReminderTarget\(\{ serviceType, checkInId, adminTestService, rehearsalMode, rehearsalId \}\)/);
 });

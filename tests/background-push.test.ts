@@ -228,10 +228,15 @@ test("notification worker requests Android vibration without changing Apple opti
   assert.equal(invalid.tag, "shekinah-task-reminder");
 });
 
-test("transient Android optional configuration failure preserves consent rather than treating it as rollout off", () => {
+test("transient iPhone and Android configuration failures preserve consent and do not become rollout off", () => {
   const hook = fs.readFileSync("components/notification/useBackgroundReminders.ts", "utf8");
-  assert.match(hook, /const onOptionalConfigError = \(error: unknown\) => \{\s*if \(android\) throw error;/);
-  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, true\)\.catch\(onOptionalConfigError\)/);
-  assert.match(hook, /getBackgroundDeviceConfig\(accessToken, false, true\)\.catch\(onOptionalConfigError\)/);
+  assert.match(hook, /const \[formalKey, adminTestKey, rehearsalKey\] = await Promise.all\(/);
+  assert.match(hook, /allowPreview \? getBackgroundDeviceConfig\(accessToken, true\) : null/);
+  assert.match(hook, /allowRehearsal \? getBackgroundDeviceConfig\(accessToken, false, true\) : null/);
+  assert.doesNotMatch(hook, /onOptionalConfigError/);
+  const failure = hook.slice(hook.indexOf("      } catch (error) {"), hook.indexOf("    const cancel = runReminderSyncCycle({"));
+  assert.match(failure, /setConfigurationReady\(false\)/);
+  assert.match(failure, /throw error/);
+  assert.doesNotMatch(failure, /setPrepared\(null\)|setFormalEnabled\(false\)|setAdminTestEnabled\(false\)|setRehearsalEnabled\(false\)|writeReminderConsent|revokeBackgroundDevice/);
   assert.match(hook, /else if \(retrying\) refresh\(\)/);
 });

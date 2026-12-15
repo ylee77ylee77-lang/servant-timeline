@@ -1,19 +1,69 @@
 // Browser-only helpers. Never store the subscription endpoint, keys, or
-// authentication token in localStorage. Only the account's explicit consent.
+// authentication token in localStorage. Only consent and non-secret operation
+// nonces are persisted there.
 import { isFcmPushEndpoint } from "./push-endpoints.ts";
+import {
+  bindingMatchesTarget, parseConfirmedReminderBinding,
+  type ReminderTarget, type ConfirmedReminderBinding, type ReminderBindingAcknowledgement,
+} from "./reminder-binding.ts";
 const ROUTE = "/api/background-reminders/device";
 const PREVIEW_ROUTE = "/api/background-reminders/preview";
 const WORKER = "/background-reminder-sw.js";
 const CONSENT_KEY = "shekinah_background_reminder_consent_v1";
+const BINDING_INTENT_KEY = "shekinah_background_reminder_binding_intent_v1";
+const AUTHORIZATION_INTENT_KEY = "shekinah_background_reminder_authorization_intent_v1";
 type Consent = { userId: string; enabled: boolean; transport?: "push" | "foreground" };
 export type PreparedReminder = { registration: ServiceWorkerRegistration; publicKey: Uint8Array<ArrayBuffer> };
-export type DeviceSyncStatus = { message: string; action?: "authorize" | "retry" };
+export type DeviceSyncStatus = {
+  message: string; action?: "authorize" | "retry";
+  state?: "syncing" | "bound" | "error" | "disabled" | "waiting" | "preview";
+  binding?: ConfirmedReminderBinding | null;
+  retryable?: boolean;
+};
 
 let queue: Promise<unknown> = Promise.resolve();
 let intentEpoch = 0;
+let authorizationNonce: string | null = null;
 
-export function nextReminderIntent() { return ++intentEpoch; }
-export function currentReminderIntent(epoch: number) { return epoch === intentEpoch; }
+/** Only a non-secret nonce is shared. Endpoints, subscription keys and tokens
+ * remain in browser/OS storage and are never copied into localStorage.
+ */
+export function nextReminderIntent() {
+  try {
+    authorizationNonce = crypto.randomUUID();
+    window.localStorage.setItem(AUTHORIZATION_INTENT_KEY, authorizationNonce);
+    window.localStorage.removeItem(BINDING_INTENT_KEY);
+  } catch { authorizationNonce = null; }
+  return ++intentEpoch;
+}
+
+/** Storage-event listeners use this instead of publishing a competing nonce. */
+export function invalidateLocalReminderIntent() { intentEpoch++; }
+
+export function currentReminderIntent(epoch: number) {
+  if (epoch !== intentEpoch) return false;
+  if (!authorizationNonce) return true;
+  try { return window.localStorage.getItem(AUTHORIZATION_INTENT_KEY) === authorizationNonce; }
+  catch { return false; }
+}
+
+export function createReminderBindingIntent(userId: string): string {
+  const intentId = crypto.randomUUID();
+  window.localStorage.setItem(BINDING_INTENT_KEY, JSON.stringify({ userId, intentId }));
+  if (!isCurrentReminderBindingIntent(userId, intentId)) throw new Error("Reminder intent unavailable");
+  return intentId;
+}
+
+export function isCurrentReminderBindingIntent(userId: string, intentId: string) {
+  try {
+    const current = JSON.parse(window.localStorage.getItem(BINDING_INTENT_KEY) ?? "null");
+    return current?.userId === userId && current.intentId === intentId;
+  } catch { return false; }
+}
+
+export function isReminderIntentStorageEvent(key: string | null) {
+  return key === null || key === CONSENT_KEY || key === BINDING_INTENT_KEY || key === AUTHORIZATION_INTENT_KEY;
+}
 
 export function isAppleMobile() {
   return typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent)
@@ -157,7 +207,10 @@ export async function getBackgroundDeviceConfig(accessToken: string, adminTest =
   const response = await fetchDevice(accessToken, undefined, adminTest, rehearsal);
   if (!response.ok) throw new Error("Config unavailable");
   const data = await response.json();
-  return data.enabled === true && typeof data.publicKey === "string" ? data.publicKey : null;
+  if (data?.enabled === false && data.publicKey === null) return null;
+  if (data?.enabled === true && typeof data.publicKey === "string" && data.publicKey.length > 0) return data.publicKey;
+  // A malformed successful response is also unknown, never rollout OFF.
+  throw new Error("Config incomplete");
 }
 
 export async function getBackgroundPreviewConfig(accessToken: string): Promise<string | null> {
@@ -188,19 +241,27 @@ async function unsubscribe(subscription: PushSubscription) {
   try { return await subscription.unsubscribe(); } catch { return false; }
 }
 
-export async function prepareBackgroundDevice(publicKey: string, userId: string): Promise<PreparedReminder> {
+export async function prepareBackgroundDevice(publicKey: string, userId: string, isCurrent?: () => boolean): Promise<PreparedReminder> {
+  const assertCurrent = () => { if (isCurrent && !isCurrent()) throw new Error("Preparation superseded"); };
+  assertCurrent();
   const key = decodePublicKey(publicKey);
   const before = await navigator.serviceWorker.getRegistration("/");
+  assertCurrent();
   // Never replace an unrelated service worker.
   if (before && !ourWorker(before)) throw new Error("Existing worker");
   await navigator.serviceWorker.register(WORKER, { scope: "/" });
+  assertCurrent();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const registration = await Promise.race([
     navigator.serviceWorker.ready,
     new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Worker not ready")), 10_000); }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
+  assertCurrent();
   if (!ourWorker(registration)) throw new Error("Unexpected worker");
   const current = await registration.pushManager.getSubscription();
+  // An old account's async preparation must not unsubscribe the new account
+  // after a switch, OFF, or another tab superseded its intent.
+  assertCurrent();
   const consent = readReminderConsent();
   // Shared or switched accounts must never reuse a previous owner's subscription.
   if (current && consent?.userId !== userId) {
@@ -222,17 +283,44 @@ export function subscribeFromGesture(prepared: PreparedReminder) {
   });
 }
 
-export async function revokeBackgroundDevice(accessToken: string): Promise<boolean> {
+async function stopServerBinding(accessToken: string, sub: PushSubscription, isCurrent: () => boolean): Promise<boolean> {
+  const intentId = crypto.randomUUID();
+  const subscription = sub.toJSON();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!isCurrent()) return false;
+    const stateResponse = await fetchDevice(accessToken, { action: "binding-state", subscription });
+    if (!stateResponse.ok || !isCurrent()) return false;
+    const state = await stateResponse.json() as { revision?: unknown };
+    if (!isRevision(state.revision) || !isCurrent()) return false;
+    const expectedRevision = state.revision;
+    const response = await fetchDevice(accessToken, {
+      action: "sync-binding", expectedRevision, intentId, target: { mode: "none" }, subscription,
+    });
+    if (!isCurrent()) return false;
+    const data: unknown = await response.json().catch(() => null);
+    const result = data && typeof data === "object" ? data as Record<string, unknown> : null;
+    if (response.status === 409 && result?.outcome === "conflict" && isRevision(result.revision)) continue;
+    const ack = readAcknowledgement(data, intentId, expectedRevision);
+    return response.ok && ack?.outcome === "disabled" && !ack.enabled && ack.binding === null;
+  }
+  return false;
+}
+
+export async function revokeBackgroundDevice(accessToken: string, isCurrent: () => boolean = () => true): Promise<boolean> {
   return serial(async () => {
     try {
+      if (!isCurrent()) return false;
       const registration = await existingRegistration();
+      if (!isCurrent()) return false;
       const sub = await registration?.pushManager.getSubscription();
+      if (!isCurrent()) return false;
       if (!sub) return true;
       // Revoke both the server-side binding and the browser subscription.
       // Either confirmed operation prevents future sends to this subscription.
+      // A versioned OFF also creates a tombstone BEFORE the first registration,
+      // fencing a timed-out initial POST that has not reached the database yet.
       const [server, local] = await Promise.all([
-        fetchDevice(accessToken, { action: "disable", endpoint: sub.endpoint })
-          .then(response => response.ok).catch(() => false),
+        stopServerBinding(accessToken, sub, isCurrent).catch(() => false),
         unsubscribe(sub),
       ]);
       return server || local;
@@ -241,7 +329,7 @@ export async function revokeBackgroundDevice(accessToken: string): Promise<boole
 }
 
 export async function stopBackgroundRemindersOnSignOut(accessToken: string | undefined) {
-  nextReminderIntent();
+  const epoch = nextReminderIntent();
   const consent = readReminderConsent();
   clearReminderConsent();
   if (!consent && !isAppleMobile() && !isAndroidChrome()) return true;
@@ -251,108 +339,147 @@ export async function stopBackgroundRemindersOnSignOut(accessToken: string | und
   // server-side session binding even when local revocation times out.
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
-    revokeBackgroundDevice(accessToken),
+    revokeBackgroundDevice(accessToken, () => currentReminderIntent(epoch)),
     new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 8_000); }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
+const synchronizing = (): DeviceSyncStatus => ({ state: "syncing", message: "背景提醒同步中…", binding: null });
+const syncFailure = (message: string, retryable = true): DeviceSyncStatus => ({
+  state: "error", message, action: "retry", binding: null, retryable,
+});
+
+function isRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readAcknowledgement(data: unknown, intentId: string, expectedRevision: number): ReminderBindingAcknowledgement | null {
+  if (!data || typeof data !== "object") return null;
+  const ack = data as Record<string, unknown>;
+  if (!isRevision(ack.revision) || ack.intentId !== intentId || typeof ack.enabled !== "boolean"
+      || !["bound", "disabled", "blocked", "conflict", "denied"].includes(String(ack.outcome))) return null;
+  // A lost successful response may be retried with the same intent after the
+  // next state read already observed its revision. That retry is idempotent.
+  if (ack.outcome !== "conflict" && ack.outcome !== "denied"
+      && (ack.revision === 0 || (ack.revision !== expectedRevision && ack.revision !== expectedRevision + 1))) return null;
+  const binding = ack.binding === null ? null : parseConfirmedReminderBinding(ack.binding);
+  if (ack.binding !== null && !binding) return null;
+  if ((ack.outcome === "bound") !== (ack.enabled === true && binding !== null)) {
+    if (ack.outcome !== "conflict" && ack.outcome !== "denied") return null;
+  }
+  if ((ack.outcome === "disabled" || ack.outcome === "blocked") && (ack.enabled || binding !== null)) return null;
+  return { outcome: ack.outcome as ReminderBindingAcknowledgement["outcome"], enabled: ack.enabled,
+    revision: ack.revision, intentId, binding };
+}
+
+function confirmedStatus(binding: ConfirmedReminderBinding): DeviceSyncStatus {
+  const message = binding.mode === "admin-test"
+    ? binding.serviceType + "｜管理員震動測試已啟用，鎖屏也可收到任務通知。"
+    : binding.mode === "rehearsal"
+    ? binding.serviceType + "｜演練背景提醒已啟用；震動依手機設定。"
+    : binding.serviceType + "｜背景提醒已啟用；震動依手機設定。";
+  return { state: "bound", message, binding, retryable: false };
+}
+
 export async function syncBackgroundDevice(input: {
   prepared: PreparedReminder; accessToken: string; userId: string;
-  enabled: boolean; serviceType: string; checkInId: string; isCurrent?: () => boolean;
+  enabled: boolean; target: ReminderTarget; intentId?: string; isCurrent?: () => boolean;
   previewMode?: boolean;
-  formalEnabled?: boolean; adminTestEnabled?: boolean; adminTestService?: string;
-  rehearsalEnabled?: boolean; rehearsalId?: string; rehearsalMode?: boolean;
+  formalEnabled?: boolean; adminTestEnabled?: boolean; rehearsalEnabled?: boolean;
 }): Promise<DeviceSyncStatus> {
+  if (input.isCurrent && !input.isCurrent()) return synchronizing();
   if (!input.enabled) {
-    const stopped = await revokeBackgroundDevice(input.accessToken);
-    return stopped ? { message: "背景震動提醒已關閉。" }
-      : { message: "尚未確認停止背景提醒，請重新連線後重試；也可在 iPhone 設定關閉通知。", action: "retry" };
+    const epoch = nextReminderIntent();
+    const stopped = await revokeBackgroundDevice(input.accessToken,
+      () => currentReminderIntent(epoch) && (!input.isCurrent || input.isCurrent()));
+    return stopped ? { state: "disabled", message: "背景震動提醒已關閉。", binding: null }
+      : syncFailure("尚未確認停止背景提醒，請重新連線後重試；也可在手機設定關閉通知。", false);
   }
 
+  let intentId: string;
+  try { intentId = input.intentId ?? createReminderBindingIntent(input.userId); }
+  catch { return syncFailure("無法儲存通知同步狀態，請重新開啟系統。", false); }
+  const current = () => (!input.isCurrent || input.isCurrent())
+    && isCurrentReminderBindingIntent(input.userId, intentId) && hasGrantedReminderConsent(input.userId);
+
   return serial(async () => {
-    if (input.isCurrent && !input.isCurrent()) return { message: "背景提醒同步中…" };
-    if (Notification.permission === "denied") {
-      return { message: "請在手機設定允許招待服事系統的通知。", action: "retry" };
+    if (input.isCurrent && !input.isCurrent()) return synchronizing();
+    if (notificationPermission() === "denied") {
+      return { state: "error", message: "請在手機設定允許招待服事系統的通知。", action: "authorize", binding: null };
     }
     if (!hasReminderConsent(input.userId)) {
-      return { message: "允許系統通知後，鎖屏也能收到任務震動提醒。", action: "authorize" };
+      return { state: "waiting", message: "允許系統通知後，鎖屏也能收到任務震動提醒。", action: "authorize", binding: null };
     }
+    if (!current()) return synchronizing();
     const sub = await input.prepared.registration.pushManager.getSubscription();
-    if (!sub || Notification.permission !== "granted" || (isAndroidChrome() && !isExpectedAndroidSubscription(sub))) {
-      return { message: "請重新開啟震動提醒。", action: "authorize" };
+    if (!current()) return synchronizing();
+    if (!sub || notificationPermission() !== "granted" || (isAndroidChrome() && !isExpectedAndroidSubscription(sub))) {
+      return { state: "waiting", message: "請重新開啟震動提醒。", action: "authorize", binding: null };
     }
-    if (input.previewMode) return { message: "測試模式｜已允許通知，可開始三個模擬任務。" };
-    const formalBinding = input.formalEnabled !== false && !input.rehearsalMode && Boolean(input.serviceType && input.checkInId);
-    const current = () => (!input.isCurrent || input.isCurrent()) && hasReminderConsent(input.userId);
-    if (!current()) return { message: "背景提醒同步中…" };
-    // Reuse the same serialized device operation and consent. Leaving
-    // rehearsal disables only its binding, not the browser subscription.
-    if (input.rehearsalEnabled && (!input.rehearsalId || !input.rehearsalMode)) {
-      const stopped = await fetchDevice(input.accessToken, { action: "disable-rehearsal", endpoint: sub.endpoint }).catch(() => null);
-      // A rehearsal-only API outage must not block a valid formal binding.
-      // The database already suppresses rehearsal on formal check-in.
-      if (!stopped?.ok && !formalBinding) throw new Error("Rehearsal stop unavailable");
-    }
-    if (!current()) return { message: "背景提醒同步中…" };
-    if (input.rehearsalMode) {
-      if (!input.rehearsalEnabled || !input.rehearsalId) return { message: "完成演練報到後啟用背景提醒。" };
-      if (input.adminTestEnabled) {
-        const stopped = await fetchDevice(input.accessToken, { action: "disable-admin-test", endpoint: sub.endpoint });
-        if (!stopped.ok) throw new Error("Admin test stop unavailable");
-      }
-      if (!current()) return { message: "背景提醒同步中…" };
-      const registered = await fetchDevice(input.accessToken, {
-        action: "register-rehearsal", rehearsalId: input.rehearsalId, subscription: sub.toJSON(),
-      });
-      if (registered.status === 409) return { message: "目前無法啟用演練提醒，請確認報到狀態。", action: "retry" };
-      if (!registered.ok || (await registered.json()).enabled !== true) throw new Error("Rehearsal registration unavailable");
-      return { message: "演練背景提醒已啟用；震動依手機設定。" };
-    }
-    // Do not reset an active admin test just because a local check-in was
-    // attempted. Only the server can establish a real formal binding.
-    const stopTest = () => fetchDevice(input.accessToken, { action: "disable-admin-test", endpoint: sub.endpoint });
-    if (input.adminTestEnabled && !input.adminTestService && !formalBinding) {
-      const stopped = await stopTest();
-      if (!stopped.ok) throw new Error("Admin test stop unavailable");
-    }
-    if (!current()) return { message: "背景提醒同步中…" };
-    let response: Response | undefined;
-    if (formalBinding) {
-      response = await fetchDevice(input.accessToken, {
-        action: "register", serviceType: input.serviceType, subscription: sub.toJSON(),
-      });
-      // An admin's local test check-in is not a formal DB binding.
-      // Only a server-side 409 permits fallback to isolated testing.
-      if (response.status !== 409 || !input.adminTestEnabled || !input.adminTestService) {
-        if (input.adminTestEnabled && (response.ok || !input.adminTestService) && current()) {
-          // The server already excludes formal bindings from test dispatch.
-          // Revocation is best-effort here; never interrupt formal reminders.
-          await stopTest().catch(() => null);
+    if (input.previewMode) return { state: "preview", message: "測試模式｜已允許通知，可開始三個模擬任務。", binding: null };
+
+    // A known-disabled rollout stops an old binding, without choosing a
+    // different reminder mode. Unknown/failed configuration is handled by the
+    // hook and must never be represented as false here.
+    const unavailable = (input.target.mode === "formal" && input.formalEnabled === false)
+      || (input.target.mode === "admin-test" && input.adminTestEnabled === false)
+      || (input.target.mode === "rehearsal" && input.rehearsalEnabled === false);
+    const target: ReminderTarget = unavailable ? { mode: "none" } : input.target;
+    const subscription = sub.toJSON();
+    try {
+      // A fresh read and an atomic compare-and-swap give each request a fixed
+      // revision. A timed-out older POST cannot commit over a newer binding.
+      // One conflict reconciliation is enough; the hook owns bounded retries.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!current()) return synchronizing();
+        const stateResponse = await fetchDevice(input.accessToken, { action: "binding-state", subscription });
+        if (!current()) return synchronizing();
+        if (!stateResponse.ok) {
+          return syncFailure(stateResponse.status === 401
+            ? "登入階段已失效，請重新登入後開啟提醒。" : "尚未確認目前通知綁定，請重試。", stateResponse.status >= 500 || stateResponse.status === 429);
         }
-        if (response.status === 409) return { message: "目前沒有可啟用的有效報到，請確認堂次及服事時間。", action: "retry" };
-        if (!response.ok) throw new Error("Device registration unavailable");
-      } else response = undefined;
-    }
-    if (!response && input.adminTestEnabled && input.adminTestService) {
-      if (!current()) return { message: "背景提醒同步中…" };
-      response = await fetchDevice(input.accessToken, {
-        action: "register-admin-test", serviceType: input.adminTestService, subscription: sub.toJSON(),
-      });
-      if (response.status === 409) return { message: "目前無法啟用管理員測試，請確認堂次或正式報到狀態。", action: "retry" };
-      if (!response.ok) throw new Error("Admin test registration unavailable");
-      const data = await response.json();
-      if (data.enabled !== true || !Number.isFinite(Date.parse(data.expiresAt)) || Date.parse(data.expiresAt) <= Date.now()) {
-        throw new Error("Admin test registration incomplete");
+        const state = await stateResponse.json() as { revision?: unknown };
+        if (!isRevision(state.revision)) return syncFailure("通知綁定回應不完整，請重新檢查。", false);
+        const expectedRevision = state.revision;
+        if (!current()) return synchronizing();
+        const response = await fetchDevice(input.accessToken, {
+          action: "sync-binding", expectedRevision, intentId, target, subscription,
+        });
+        if (!current()) return synchronizing();
+        const data: unknown = await response.json().catch(() => null);
+        const conflict = data && typeof data === "object" ? data as Record<string, unknown> : null;
+        // A conflict describes someone else's current revision, not an
+        // acknowledgement of this intent. Its intentId may differ or be null.
+        if (response.status === 409 && conflict?.outcome === "conflict" && isRevision(conflict.revision)) {
+          if (attempt === 0) continue;
+          return syncFailure("通知設定正在更新，請稍後重新檢查。");
+        }
+        const ack = readAcknowledgement(data, intentId, expectedRevision);
+        if (response.status === 409 && ack?.outcome === "blocked") {
+          // The transaction confirmed that the old binding has stopped. It
+          // never falls back from formal registration into administrator test.
+          return syncFailure(target.mode === "formal"
+            ? "目前沒有可啟用的有效報到，舊堂次提醒已停止。請確認堂次及服事時間。"
+            : target.mode === "rehearsal"
+            ? "目前無法啟用演練提醒，舊提醒已停止。請確認演練報到狀態。"
+            : "目前無法啟用管理員測試，舊堂次提醒已停止。請確認堂次及正式報到狀態。", false);
+        }
+        if (!response.ok) return syncFailure(response.status === 401
+          ? "登入階段已失效，請重新登入後開啟提醒。" : "尚未完成背景提醒同步，請重試。", response.status >= 500 || response.status === 429);
+        if (!ack) return syncFailure("通知綁定回應不完整，請重新檢查。", false);
+        if (target.mode === "none" && ack.outcome === "disabled" && !ack.enabled && ack.binding === null) {
+          return unavailable
+            ? syncFailure("此模式尚未開放任務通知，舊提醒已停止。", false)
+            : { state: "waiting", message: "已允許通知，完成報到或選擇堂次後啟用背景提醒。", binding: null, retryable: false };
+        }
+        if (ack.outcome !== "bound" || !ack.enabled || !bindingMatchesTarget(target, ack.binding)) {
+          return syncFailure("通知堂次尚未確認一致，請重新檢查。", false);
+        }
+        return confirmedStatus(ack.binding!);
       }
-      return { message: input.adminTestService + "｜管理員震動測試已啟用，鎖屏也可收到任務通知。" };
+      return syncFailure("通知設定正在更新，請稍後重新檢查。");
+    } catch {
+      return current() ? syncFailure("尚未完成背景提醒同步，請重新連線後重試。") : synchronizing();
     }
-    if (!response) return { message: input.adminTestEnabled
-      ? "已允許通知，選擇堂次並進入流程即可測試。"
-      : "已允許通知，完成報到後啟用背景提醒。" };
-    const data = await response.json();
-    if (data.enabled !== true) throw new Error("Device registration incomplete");
-    const expires = Date.parse(data.expiresAt);
-    if (!Number.isFinite(expires) || expires <= Date.now()) return { message: "本堂背景提醒已結束。" };
-    return { message: "背景提醒已啟用；震動依手機設定。" };
   });
 }
