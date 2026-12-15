@@ -68,6 +68,107 @@ const subscription = {
 };
 const keys = { ...webpush.generateVAPIDKeys(), subject: "https://example.invalid" };
 
+async function verifyVersionedBindingRpc(userId, sessionId, authenticated, anonymous) {
+  // Public P0 RPCs deliberately have no client-supplied clock. Bracket the
+  // requests with the database clock, not the runner's date or the fixed 2030
+  // dispatch fixtures. Only an observed Taipei midnight permits a fresh retry.
+  const serverClock = () => JSON.parse(sql("select json_build_object(" +
+    "'at',extract(epoch from stamp.at)*1000," +
+    "'day',(stamp.at at time zone 'Asia/Taipei')::date," +
+    "'midnight',extract(epoch from (((stamp.at at time zone 'Asia/Taipei')::date+1)::timestamp at time zone 'Asia/Taipei'))*1000) " +
+    "from (select clock_timestamp() as at) stamp;"));
+  const row = (rows, label) => {
+    assert.ok(Array.isArray(rows), label + " REST array");
+    equal(rows?.length, 1, label + " row count");
+    assert.deepEqual(Object.keys(rows[0]).sort(), ["outcome","revision","intent_id","enabled","mode",
+      "service_type","service_date","check_in_id","rehearsal_id","expires_at","reason"].sort(), label + " REST fields");
+    return rows[0];
+  };
+  const stopped = (actual, revision, intentId, label, outcome = "disabled") => {
+    equal(actual.outcome, outcome, label + " outcome");
+    equal(Number(actual.revision), revision, label + " revision");
+    equal(actual.intent_id, intentId, label + " intent");
+    equal(actual.enabled, false, label + " enabled");
+    equal(actual.mode, "off", label + " mode");
+    for (const field of ["service_type","service_date","check_in_id","rehearsal_id","expires_at"])
+      equal(actual[field], null, label + " clears " + field);
+  };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const bindingEndpoint = "https://fcm.googleapis.com/fcm/send/ci-versioned:" + randomUUID();
+    const proof = { p_user_id: userId, p_session_id: sessionId, p_endpoint: bindingEndpoint,
+      p_p256dh: subscription.keys.p256dh, p_auth_secret: subscription.keys.auth };
+    const firstIntent = randomUUID();
+    const firstArgs = { ...proof, p_expected_revision: 0, p_intent_id: firstIntent,
+      p_mode: "admin-test", p_service_type: "主一堂", p_expected_check_in_id: null, p_rehearsal_id: null };
+    const read = async () => row(await rpc("get_background_reminder_binding_state", proof), "Binding read");
+    const sync = async args => row(await rpc("sync_background_reminder_binding", args), "Binding sync");
+    try {
+      // Check the actual PostgREST denial code: a missing RPC/schema-cache error
+      // must never count as a successful authorization test, even for an admin.
+      for (const [client, label] of [[anonymous, "Anon"], [authenticated, "Authenticated admin"]]) {
+        equal((await client.rpc("get_background_reminder_binding_state", proof)).error?.code,
+          "42501", label + " binding read denied");
+        equal((await client.rpc("sync_background_reminder_binding", firstArgs)).error?.code,
+          "42501", label + " binding sync denied");
+      }
+      stopped(await read(), 0, null, "Unmanaged endpoint");
+      equal(sql("select not exists(select 1 from background_reminder_private.binding_versions where endpoint='" +
+        bindingEndpoint + "');"), "t", "Read and denied RPCs do not enroll endpoint");
+
+      const before = serverClock();
+      const first = await sync(firstArgs);
+      const secondIntent = randomUUID();
+      const secondArgs = { ...firstArgs, p_expected_revision: 1, p_intent_id: secondIntent, p_service_type: "主二堂" };
+      const secondBinding = await sync(secondArgs);
+      const stale = await sync({ ...firstArgs, p_expected_revision: 1, p_intent_id: randomUUID() });
+      const current = await read();
+      const after = serverClock();
+      if (before.day !== after.day) continue;
+
+      const bound = (actual, revision, intentId, serviceType, label, outcome = "bound") => {
+        equal(actual.outcome, outcome, label + " outcome");
+        equal(Number(actual.revision), revision, label + " revision");
+        equal(actual.intent_id, intentId, label + " intent");
+        equal(actual.enabled, true, label + " enabled");
+        equal(actual.mode, "admin-test", label + " explicit mode");
+        equal(actual.service_type, serviceType, label + " explicit service");
+        equal(actual.service_date, before.day, label + " server Taipei date");
+        equal(actual.check_in_id, null, label + " no formal check-in");
+        equal(actual.rehearsal_id, null, label + " no rehearsal");
+        const expiry = Date.parse(actual.expires_at);
+        assert.ok(Number.isFinite(expiry) && expiry > before.at
+          && expiry <= Math.min(after.at + 12 * 60 * 60 * 1000, after.midnight), label + " bounded server expiry");
+      };
+      bound(first, 1, firstIntent, "主一堂", "First binding");
+      bound(secondBinding, 2, secondIntent, "主二堂", "Switched binding");
+      equal(stale.reason, "revision_conflict", "Stale service conflict reason");
+      bound(stale, 2, secondIntent, "主二堂", "Conflict acknowledges actual binding", "conflict");
+      bound(current, 2, secondIntent, "主二堂", "Read confirms selected service");
+
+      const offIntent = randomUUID();
+      const offArgs = { ...proof, p_expected_revision: 2, p_intent_id: offIntent, p_mode: "off",
+        p_service_type: null, p_expected_check_in_id: null, p_rehearsal_id: null };
+      stopped(await sync(offArgs), 3, offIntent, "OFF acknowledgement");
+      stopped(await read(), 3, offIntent, "OFF read");
+      const late = await sync({ ...secondArgs, p_expected_revision: 2, p_intent_id: randomUUID() });
+      equal(late.reason, "revision_conflict", "Delayed ON conflict reason");
+      stopped(late, 3, offIntent, "Conflict preserves OFF", "conflict");
+      equal(sql("select count(*) from background_reminder_private.admin_test_devices where endpoint='" +
+        bindingEndpoint + "' and user_id='" + userId + "' and enabled;"), "0", "OFF persists in actual device row");
+      return;
+    } finally {
+      // This endpoint belongs only to this test. Cleanup also runs on a failed
+      // assertion or midnight retry; legacy dispatch fixtures remain untouched.
+      sql("begin; delete from public.background_reminder_devices where endpoint='" + bindingEndpoint + "' and user_id='" + userId + "'; " +
+        "delete from background_reminder_private.admin_test_devices where endpoint='" + bindingEndpoint + "' and user_id='" + userId + "'; " +
+        "delete from service_rehearsal_private.devices where endpoint='" + bindingEndpoint + "' and user_id='" + userId + "'; " +
+        "delete from background_reminder_private.binding_versions where endpoint='" + bindingEndpoint + "' and user_id='" + userId + "'; commit;");
+    }
+  }
+  throw new Error("No stable Taipei date during bounded versioned binding verification");
+}
+
 try {
   // The CI runner must have applied the actual CLI-generated candidate as
   // a migration. Never silently apply it here or mask migration failure.
@@ -105,14 +206,19 @@ try {
     "insert into public.timeline_nodes(id,service_id,service_type,time,title,sort_order,is_active) values " +
     ["08:30","09:30","09:31","09:32"].map((time,i)=>"('__bg_ci_" + i + "__','" + service + "','主一堂','" + time + "','CI fixture'," + i + ",true)").join(",") + ";\n" +
     "insert into public.service_task_assignments(service_id,assignment_id,timeline_node_id) select '" + service + "','" + assignment + "',n.id from public.timeline_nodes n where n.service_id='" + service + "';\ncommit;");
-  // Wait for the local PostgREST schema cache, not an external service.
+  // Poll the actual new read RPC. An older RPC would not prove that PostgREST
+  // discovered this migration. The valid unknown endpoint must remain read-only.
   let ready = false;
   for (let i = 0; i < 20; i++) {
-    const probe = await admin.rpc("background_reminder_open_bindings", { p_at: opted, p_user_id: userId, p_service_id: service });
+    const probe = await admin.rpc("get_background_reminder_binding_state", {
+      p_user_id: userId, p_session_id: sessionId, p_endpoint: endpoint + "-schema-probe",
+      p_p256dh: subscription.keys.p256dh, p_auth_secret: subscription.keys.auth,
+    });
     if (!probe.error) { ready = true; break; }
+    if (!["PGRST002", "PGRST202"].includes(probe.error.code)) check(probe, "New binding schema cache probe");
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  assert.ok(ready, "Local PostgREST schema cache ready");
+  assert.ok(ready, "Local PostgREST new binding RPC schema cache ready");
   const register = (at, endpointOverride = endpoint) => rpc("register_background_reminder_device", {
     p_user_id: userId, p_session_id: sessionId, p_service_type: "主一堂",
     p_endpoint: endpointOverride, p_p256dh: subscription.keys.p256dh, p_auth_secret: subscription.keys.auth, p_at: at,
@@ -276,6 +382,11 @@ try {
   };
   equal((await rpc("register_admin_timeline_reminder_device",testRegisterArgs)).length,0,"Non-admin rejected even via trusted service-role RPC");
   sql("insert into public.user_roles(user_id,role) values('" + testUser + "','admin') on conflict do nothing;");
+  const testVerified = check(await admin.auth.getUser(testSigned.session.access_token), "Verify binding admin token");
+  equal(testVerified.user.id, testUser, "Versioned binding verified admin");
+  equal(getVerifiedSessionId("Bearer " + testSigned.session.access_token, testVerified.user.id), testSession, "Versioned binding verified session");
+  await verifyVersionedBindingRpc(testUser, testSession, testBrowser, other);
+  stages.push("P0 real Auth and PostgREST read/sync, explicit service switch, CAS conflicts, durable OFF, exact RPC grants");
   equal((await rpc("register_admin_timeline_reminder_device",testRegisterArgs)).length,1,"Admin weekday registration without check-in");
   assert.ok((await testBrowser.rpc("register_admin_timeline_reminder_device",testRegisterArgs)).error,"Admin cannot call service-only registration directly");
   const testStore = at => ({
