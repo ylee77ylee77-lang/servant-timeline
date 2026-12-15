@@ -6,6 +6,8 @@
 
 本機候選分支：`fix/notification-binding-p0-candidate`。
 
+> 部署版本註記（2026-12-15）：正式 Supabase 已套用 P0，實際版本為 `20261215013421`。原候選檔名為 `20261214181832_notification_binding_p0.sql`；此處只對齊平台產生的版本，SQL 仍為 37,605 bytes，SHA-256 為 `730f9771ddff1245a28dc3593f3a6aa4c86b2a1482cd9c17e733d2522ea1e7e0`。既有 26 筆 migration 歷史未改。本文件保留候選審查當時的狀態，最新 CI 與 App 上線結果請看 [PR #78](https://github.com/ylee77ylee77-lang/servant-timeline/pull/78)。
+
 **本文件及隨附差異是待審查候選版。程式只在隔離的本機工作副本修改；資料庫變更只在可拋棄的本機 PostgreSQL 驗證。未建立遠端分支、commit 或 PR，未修改正式資料庫，未部署。** 本次核准範圍是準備候選程式與資料庫差異；GitHub、預覽部署、正式 migration／部署仍須另行核准。P1 不在此次範圍。
 
 ## 1. 本次要解決的問題
@@ -122,7 +124,7 @@ Migration 最前面比對 11 個既有函式的程式指紋、invoker、volatili
 | 程式／新增 | `lib/notifications/reminder-sync-cycle.ts` | 可取消的有限重試 |
 | 程式／新增 | `lib/notifications/binding-api.ts` | 可執行驗證的 HTTP／RPC 邊界 |
 | 程式 | `app/api/background-reminders/device/route.ts` | 接入新版動作，保留原有外層保護 |
-| 資料庫／新增 | `supabase/migrations/20261214181832_notification_binding_p0.sql` | 版本表、原子同步、相容入口及首節點 |
+| 資料庫／新增 | `supabase/migrations/20261215013421_notification_binding_p0.sql` | 版本表、原子同步、相容入口及首節點 |
 | SQL 測試／新增 | `supabase/tests/notification_binding_p0_verification.sql` | 版本、資格、權限、模式、邊界與停止驗證 |
 | SQL 測試 | `supabase/tests/background_task_reminders_verification.sql` | 更新正式首節點預期，保留原有安全驗證 |
 | SQL 測試 | `supabase/tests/admin_timeline_reminders_verification.sql` | 更新測試首節點預期 |
