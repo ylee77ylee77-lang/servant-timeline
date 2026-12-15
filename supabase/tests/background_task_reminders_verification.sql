@@ -184,8 +184,9 @@ begin
     (wrong_binding, lead_user, deputy_check, lead_assignment, true, opted + interval '4 hours')
   ) as fixture(id,user_id,check_in_id,assignment_id,enabled,expires_at);
 
-  if exists(select 1 from public.background_reminder_candidates('2030-01-06 08:30:02+08'))
-    then raise exception 'Initial task must not produce an extra block vibration'; end if;
+  if (select count(*) from public.background_reminder_candidates('2030-01-06 08:30:02+08') c
+      where c.device_id = lead_device and c.timeline_node_id = '__bg_first__') <> 1
+    then raise exception 'The first eligible task must produce one block reminder'; end if;
   if exists(select 1 from public.background_reminder_candidates('2030-01-06 09:29:59+08'))
     then raise exception 'Do not send early'; end if;
   if exists(select 1 from public.background_reminder_candidates('2030-01-06 09:30:21+08'))

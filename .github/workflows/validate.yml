@@ -200,6 +200,11 @@ jobs:
         if: steps.database_tests.outputs.exit_code != '0'
         run: exit 1
 
+      - name: Verify binding races in disposable local PostgreSQL
+        env:
+          BACKGROUND_REMINDER_LOCAL_TEST: "1"
+        run: python3 scripts/verify-reminder-binding-concurrency.py
+
       - name: Set up Node.js for reminder integration
         uses: actions/setup-node@v4
         with:

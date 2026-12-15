@@ -222,6 +222,15 @@ export default function App() {
   const [detailModal, setDetailModal] = useState<{isOpen: boolean, title: string, details: string}>({isOpen: false, title: '', details: ''});
 
   const [currentService, setCurrentService] = useState(''); 
+  // A test notification target is an explicit choice, retained across app
+  // tabs. The clock's default service must never silently replace it.
+  const [adminReminderSelection, setAdminReminderSelection] = useState({ userId: "", serviceType: "" });
+  useEffect(() => {
+    if (!rehearsalMode) return;
+    // Ending or leaving rehearsal must not resume a remembered test hall.
+    // A fresh explicit timeline choice is required after rehearsal.
+    void Promise.resolve().then(() => setAdminReminderSelection({ userId: "", serviceType: "" }));
+  }, [rehearsalMode]);
   // Viewing a timeline must not change the service locked by check-in.
   const [viewedTimelineService, setViewedTimelineService] = useState("");
   const [coordinatorTimelineNodes, setCoordinatorTimelineNodes] = useState<any[]>([]);
@@ -524,13 +533,15 @@ export default function App() {
   }, []);
   const backgroundReminder = useBackgroundReminders({
     accessToken: session.access_token, userId: session.user.id,
+    now: currentDate?.getTime() ?? 0,
     loaded: personalSettingsLoaded, enabled: personalSettings.vibrationReminderEnabled,
     onEnabledChange: setVibrationPreference,
     allowPreview: isAdmin,
     allowRehearsal: isAdmin || isCoordinator,
     rehearsalMode,
     rehearsalId: rehearsalVoiceId,
-    adminTestService: isAdmin && !rehearsalMode && activeTab === "timeline" ? currentService : "",
+    adminTestService: isAdmin && !rehearsalMode && adminReminderSelection.userId === session.user.id
+      ? adminReminderSelection.serviceType : "",
     serviceType: checkinStatus !== "not_checked_in" && checkInId ? checkedInService : "",
     checkInId,
   });
@@ -609,13 +620,13 @@ export default function App() {
         canCorrect: result.canCorrect === true,
       });
       if (!record?.id || !isServiceType(record.serviceType)) {
-        if (isLead || leadLockedServiceRef.current) {
+        if (isLead || leadLockedServiceRef.current || lastRestoredCheckInIdRef.current) {
           if (leadLockedServiceRef.current) {
             stopVoiceAssistantForServiceEnd();
             handleCloseStationScanner();
           }
+          if (isLead || leadLockedServiceRef.current) hasManuallySwitchedRef.current = false;
           leadLockedServiceRef.current = "";
-          hasManuallySwitchedRef.current = false;
           setCheckInId("");
           lastRestoredCheckInIdRef.current = "";
           setCheckinStatus("not_checked_in");
@@ -635,6 +646,9 @@ export default function App() {
         return;
       }
       setCheckInId(record.id);
+      // Once formal check-in is acknowledged, ending it must not silently
+      // resume an older administrator test selection.
+      setAdminReminderSelection(previous => previous.serviceType ? { userId: "", serviceType: "" } : previous);
       const checkInChanged = record.id !== lastRestoredCheckInIdRef.current;
       lastRestoredCheckInIdRef.current = record.id;
       const previousLeadService = leadLockedServiceRef.current;
@@ -655,7 +669,7 @@ export default function App() {
       setCheckedInDay(checkedInDate.getDay());
       setCheckedInService(String(record.serviceType));
       setCurrentAssignmentId(String(record.assignmentId || ""));
-      setCurrentService(String(record.serviceType));
+      if (!isAdmin || checkInChanged) setCurrentService(String(record.serviceType));
       hasManuallySwitchedRef.current = true;
       if (isCoordinator && !isAdmin && checkInChanged) {
         setViewedTimelineService(record.serviceType);
@@ -669,7 +683,7 @@ export default function App() {
 
   useEffect(() => {
     void restorePersistentCheckin();
-    if (!isCoordinator || isAdmin) return;
+    if (!isCoordinator && !isAdmin) return;
     const refresh = () => {
       if (!document.hidden) void restorePersistentCheckin();
     };
@@ -3903,6 +3917,7 @@ export default function App() {
         leadLockedServiceRef.current = lockedServiceType;
       }
       setCheckInId(result.checkIn.id);
+      setAdminReminderSelection({ userId: "", serviceType: "" });
       lastRestoredCheckInIdRef.current = result.checkIn.id;
       firstCheckinTimelineIntroServiceRef.current = null;
       firstCheckinTimelineCueServiceRef.current = lockedServiceType;
@@ -5019,6 +5034,9 @@ export default function App() {
                       if (!isServiceType(completedTestCheckIn)) return;
                       hasManuallySwitchedRef.current = true;
                       setCurrentService(completedTestCheckIn);
+                      if (checkinStatus === "not_checked_in" && !checkInId) {
+                        setAdminReminderSelection({ userId: session.user.id, serviceType: completedTestCheckIn });
+                      }
                       setNewNode((prev) => ({ ...prev, service_type: completedTestCheckIn }));
                       if (isVoiceEnabled) {
                         const context = getVoiceAudioContext();
@@ -5493,7 +5511,7 @@ export default function App() {
     if (rehearsalMode) return <RehearsalTimelineView controller={rehearsal} now={currentDate?.getTime() ?? Date.now()} onCheckIn={() => setActiveTab("checkin")} onFormal={returnToFormalCheckIn} />;
     return (
       <div className="flex-1 overflow-y-auto pb-28 px-5 pt-6 bg-[#FFF9F3]">
-        {isAdmin && backgroundReminder.adminTimelineTestEnabled && personalSettings.vibrationReminderEnabled && backgroundReminder.status && (
+        {backgroundReminder.status && (personalSettings.vibrationReminderEnabled || backgroundReminder.status.action === "retry") && (
           <p role="status" className="mb-3 text-xs font-medium text-[#7B7B74]">
             {backgroundReminder.status.message}
             {backgroundReminder.status.action === "retry" && (
@@ -7103,6 +7121,9 @@ export default function App() {
               onClick={() => {
                 if (isAdminUnlocked) {
                   setCurrentService(srv);
+                  if (isAdmin && !rehearsalMode && checkinStatus === "not_checked_in" && !checkInId) {
+                    setAdminReminderSelection({ userId: session.user.id, serviceType: srv });
+                  }
                   hasManuallySwitchedRef.current = true;
                   setNewNode((prev) => ({ ...prev, service_type: srv }));
                 } else {
@@ -7351,6 +7372,11 @@ export default function App() {
                 key={item.key}
                 type="button"
                 onClick={() => {
+                  if (item.key === "timeline" && isAdmin && !rehearsalMode
+                      && checkinStatus === "not_checked_in" && !checkInId && isServiceType(currentService)) {
+                    hasManuallySwitchedRef.current = true;
+                    setAdminReminderSelection({ userId: session.user.id, serviceType: currentService });
+                  }
                   if (item.key === "timeline" && isVoiceEnabled && !rehearsalMode) {
                     const audioContext = getVoiceAudioContext();
                     if (audioContext && audioContext.state !== "running") {

@@ -38,6 +38,7 @@ test("rehearsal uses the existing permission, worker, signed dispatcher and isol
   const device=read("app/api/background-reminders/device/route.ts");
   const dispatcher=read("app/api/background-reminders/dispatch/route.ts");
   const browser=read("lib/notifications/background-device-client.ts");
+  const bindingApi=read("lib/notifications/binding-api.ts");
   const page=read("app/page.tsx");
   assert.match(device,/register_rehearsal_reminder_device/);
   assert.match(device,/p_rehearsal_id: body.rehearsalId/);
@@ -46,8 +47,13 @@ test("rehearsal uses the existing permission, worker, signed dispatcher and isol
   assert.match(dispatcher,/claim_rehearsal_reminders/);
   assert.match(dispatcher,/take_rehearsal_reminder/);
   assert.match(dispatcher,/finish_rehearsal_reminder/);
-  assert.match(browser,/action: "register-rehearsal", rehearsalId: input.rehearsalId/);
-  assert.match(browser,/action: "disable-rehearsal", endpoint: sub.endpoint/);
+  // The current client switches the existing isolated rehearsal binding in
+  // one server transaction; legacy callers remain covered by the API above.
+  assert.match(browser,/action: "sync-binding", expectedRevision, intentId, target, subscription/);
+  assert.match(browser,/bindingMatchesTarget\(target, ack.binding\)/);
+  assert.match(bindingApi,/p_rehearsal_id: target.mode === "rehearsal" \? target.rehearsalId : null/);
+  assert.match(bindingApi,/"sync_background_reminder_binding"/);
+  assert.doesNotMatch(browser,/action: "register-rehearsal"|action: "disable-rehearsal"/);
   assert.match(read("public/background-reminder-sw.js"),/夏凱納招待｜演練提醒/);
   assert.match(page,/dueRehearsalVibrationBlocks\(rehearsal.current/);
   assert.match(page,/isAppleMobile\(\)\) return;/);
