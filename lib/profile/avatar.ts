@@ -17,6 +17,19 @@ export type AvatarPet = "none" | "sheep" | "doe" | "lion" | "eagle";
 export type AvatarDisplayMode = "custom" | "default" | "name";
 export type AvatarIconType = "cross" | "bible" | "prayer" | "angel" | "palm" | "church";
 export type AvatarIconTone = "warm" | "cool" | "charcoal" | "beige" | "blue" | "lavender";
+
+/** Name-mark text only. Keep the original purple for existing profiles and use
+ * deeper tones for readability on the existing light lavender background. */
+export const AVATAR_NAME_COLORS = {
+  purple: { label: "紫色", color: "#6D55A3" },
+  teal: { label: "青綠色", color: "#005555" },
+  coral: { label: "珊瑚紅", color: "#882638" },
+  blue: { label: "藍色", color: "#214672" },
+  brown: { label: "棕色", color: "#674128" },
+  gray: { label: "灰色", color: "#494949" },
+  black: { label: "黑色", color: "#202020" },
+} as const;
+export type AvatarNameColor = keyof typeof AVATAR_NAME_COLORS;
 export type AvatarMaterialColors = Partial<Record<AvatarColorPart, AvatarColorHex>>;
 export const AVATAR_FAMILY_STYLES = {
   "male-a": "masculine", "male-b": "masculine",
@@ -67,6 +80,8 @@ export type AvatarConfig = {
   displayMode: AvatarDisplayMode;
   iconType: AvatarIconType;
   iconTone: AvatarIconTone;
+  /** Missing preserves the original purple name mark for older profiles. */
+  nameColor?: AvatarNameColor;
 };
 
 export const AVATAR_DEFAULTS: Record<AvatarStyle, AvatarConfig> = {
@@ -247,6 +262,8 @@ export function normalizeAvatarConfig(value: unknown): AvatarConfig {
     iconTone: iconTones.has(input.iconTone as AvatarIconTone)
       ? (input.iconTone as AvatarIconTone)
       : base.iconTone,
+    ...(typeof input.nameColor === "string" && Object.hasOwn(AVATAR_NAME_COLORS, input.nameColor)
+      ? { nameColor: input.nameColor as AvatarNameColor } : {}),
   };
 }
 

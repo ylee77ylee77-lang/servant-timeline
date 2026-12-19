@@ -1,7 +1,7 @@
 "use client";
 
 import { SystemAvatar } from "@/components/profile/SystemAvatar";
-import { AVATAR_DISPLAY_LABELS, type AvatarConfig, type AvatarDisplayMode } from "@/lib/profile/avatar";
+import { AVATAR_DISPLAY_LABELS, AVATAR_NAME_COLORS, type AvatarConfig, type AvatarDisplayMode, type AvatarNameColor } from "@/lib/profile/avatar";
 import { AVATAR_ICON_OPTIONS, AVATAR_ICON_TONES } from "@/lib/profile/avatar-icon";
 import { getAvatarScene } from "@/lib/profile/avatar-scene";
 
@@ -65,6 +65,43 @@ export function AvatarDisplayModeSelector({
             />
             {AVATAR_DISPLAY_LABELS[mode]}
           </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+
+/** Same allowlisted name-mark colors in registration and personal settings. */
+export function AvatarNameColorPicker({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: AvatarConfig;
+  onChange: (config: AvatarConfig) => void;
+  disabled?: boolean;
+}) {
+  const selected = value.nameColor ?? "purple";
+  const colors = Object.entries(AVATAR_NAME_COLORS) as Array<[AvatarNameColor, (typeof AVATAR_NAME_COLORS)[AvatarNameColor]]>;
+
+  return (
+    <fieldset className="mt-4 space-y-2" disabled={disabled}>
+      <legend className="mb-2 text-sm font-black text-[#1F2937]">字體顏色</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {colors.map(([id, option]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={selected === id}
+            disabled={disabled}
+            onClick={() => onChange({ ...value, nameColor: id })}
+            className={`flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2 text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D55A3] disabled:opacity-50 ${selected === id ? "border-[#7751B8] bg-[#F8F5FF] text-[#624394]" : "border-[#E6EAF0] bg-white text-[#52545B]"}`}
+          >
+            <span aria-hidden="true" className="h-5 w-5 shrink-0 rounded-full border border-black/10" style={{ backgroundColor: option.color }} />
+            <span>{option.label}</span>
+            {selected === id && <span aria-hidden="true" className="ml-auto">✓</span>}
+          </button>
         ))}
       </div>
     </fieldset>

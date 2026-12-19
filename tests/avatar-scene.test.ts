@@ -218,7 +218,7 @@ test("five revised 3D icons use real transparent, aligned illustrations", () => 
 test("profile icon and tone selection updates a local draft without a network request per tap", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
   const modeHandler = source.match(/const changeDisplayMode = \(mode: AvatarDisplayMode\) => \{([\s\S]*?)\n  \};/);
-  const iconHandler = source.match(/const changeSystemIcon = \(next: AvatarConfig\) => \{([\s\S]*?)\n  \};/);
+  const iconHandler = source.match(/const changeAvatar = \(next: AvatarConfig\) => \{([\s\S]*?)\n  \};/);
   assert.ok(modeHandler, "display-mode handler is defined");
   assert.ok(iconHandler, "icon and color handler is defined");
   assert.match(modeHandler[1], /setAvatar/);
@@ -236,13 +236,14 @@ test("profile icon and tone selection updates a local draft without a network re
 
 test("avatar creation leads directly to manual male/female choice", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
-  assert.doesNotMatch(source, /選擇建立方式|使用照片建立|setView\("choose"\)|view === "choose"/);
-  assert.doesNotMatch(source, /view === "photo"|handlePhoto|photoPreview|photoName/);
-  assert.match(source, /setView\(personalized \? "manual-edit" : "manual-base"\)/);
-  assert.match(source, /setView\("manual-base"\)/);
-  assert.match(source, /onClick=\{\(\) => setView\("summary"\)\}/);
+  assert.doesNotMatch(source, /選擇建立方式|使用照片建立|view === "photo"|handlePhoto/);
+  assert.match(source, /choosingBase = !personalized \|\| rebuilding/);
+  assert.match(source, /onClick=\{\(\) => chooseManualBase\(style\)\}/);
+  assert.match(source, /setRebuilding\(true\)/);
+  assert.match(source, /onClick=\{\(\) => setRebuilding\(false\)\}/);
   assert.match(source, /iconType: current.iconType/);
   assert.match(source, /iconTone: current.iconTone/);
+  assert.match(source, /nameColor: current.nameColor/);
 });
 
 test("profile live heading stays sticky in the page scroll viewport without a second preview", () => {
@@ -260,40 +261,41 @@ test("profile live heading stays sticky in the page scroll viewport without a se
   assert.doesNotMatch(page, /setAvatarPreviewHost|avatarPreviewHost/);
 });
 
-test("custom creation and modification can proceed even before the display choice is saved", () => {
+test("all three display choices open their own settings directly and share one save button", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
-  assert.match(source, /visibleAvatar\.displayMode === "custom"/);
-  assert.doesNotMatch(source, /disabled=\{saving \|\| (displayDirty|avatarDirty|hasUnsavedChanges)\}/);
-  assert.match(source, /avatar\.displayMode !== "custom" \|\| personalized/);
-  assert.match(source, /isAvatarPersonalized\(avatar\)/);
-});
-
-test("completing custom edits keeps the draft and returns to the only explicit save action", () => {
-  const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
-  const complete = source.match(/const completeEdit = \(\) => \{([\s\S]*?)\n  \};/);
-  assert.ok(complete);
-  assert.match(complete[1], /displayMode: "custom"/);
-  assert.match(complete[1], /setEditCompleted\(true\)/);
-  assert.match(complete[1], /setView\("summary"\)/);
-  assert.doesNotMatch(complete[1], /save\(|fetch\(|updateAvatarConfig\(/);
-  assert.match(source, /onClick=\{completeEdit\}[\s\S]*?完成編輯/);
+  assert.match(source, /visibleAvatar\.displayMode === "custom"[\s\S]*?<AvatarEditor/);
+  assert.match(source, /visibleAvatar\.displayMode === "default"[\s\S]*?<AvatarIconPicker/);
+  assert.match(source, /visibleAvatar\.displayMode === "name"[\s\S]*?<AvatarNameColorPicker/);
+  assert.doesNotMatch(source, /修改大頭貼|建立我的大頭貼|完成編輯|editCompleted|manual-edit/);
+  assert.match(source, /avatar\.displayMode !== "custom" \|\| !choosingBase/);
+  assert.match(source, /disabled=\{saving \|\| !canSave\}/);
   assert.match(source, /JSON\.stringify\(normalizeAvatarConfig\(avatar\)\)/);
   assert.match(source, /JSON\.stringify\(normalizeAvatarConfig\(savedAvatar\)\)/);
-  assert.match(source, /hasUnsavedChanges = avatarDirty \|\| editCompleted/);
   assert.equal(source.match(/onClick=\{\(\) => void save\(avatar\)\}/g)?.length, 1);
   assert.equal(source.match(/fetch\("\/api\/profile\/avatar"/g)?.length, 1);
+  assert.ok(source.indexOf("<AvatarDisplayModeSelector") < source.indexOf("<AvatarEditor"));
+  assert.ok(source.indexOf("<AvatarEditor") < source.indexOf("onClick={() => void save(avatar)}"));
 });
 
-test("cancel and successful persistence reset the completed edit marker, but errors retain the draft", () => {
+test("cancel restores the saved draft, and a failed save retains all unsaved settings", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
-  for (const name of ["cancelEdit", "discardDisplayChanges"]) {
-    const handler = source.match(new RegExp("const " + name + " = \\(\\) => \\{([\\s\\S]*?)\\n  \\};"));
-    assert.ok(handler);
-    assert.match(handler[1], /setAvatar\(savedAvatar\)/);
-    assert.match(handler[1], /setEditCompleted\(false\)/);
-  }
-  assert.match(source, /if \(!response\.ok\) throw new Error[\s\S]*?setSavedAvatar\(next\);\s*setEditCompleted\(false\);\s*updateAvatarConfig\(next\)/);
+  const cancel = source.match(/const discardDisplayChanges = \(\) => \{([\s\S]*?)\n  \};/);
+  assert.ok(cancel);
+  assert.match(cancel[1], /setAvatar\(savedAvatar\)/);
+  assert.match(cancel[1], /setRebuilding\(false\)/);
+  assert.match(source, /if \(!response\.ok\) throw new Error[\s\S]*?setSavedAvatar\(next\);\s*setRebuilding\(false\);\s*updateAvatarConfig\(next\)/);
   const errorHandler = source.match(/\} catch \(error\) \{([\s\S]*?)\} finally/);
   assert.ok(errorHandler);
-  assert.doesNotMatch(errorHandler[1], /setAvatar\(|setSavedAvatar\(|setEditCompleted\(|setView\(/);
+  assert.doesNotMatch(errorHandler[1], /setAvatar\(|setSavedAvatar\(|setRebuilding\(/);
+});
+
+test("name color picker is shared by registration and profile and changes only a local field", () => {
+  const controls = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarControls.tsx"), "utf8");
+  const picker = controls.slice(controls.indexOf("export function AvatarNameColorPicker"));
+  const registration = fs.readFileSync(path.join(process.cwd(), "components/auth/AuthProvider.tsx"), "utf8");
+  assert.match(registration, /registrationAvatar\.displayMode === "name"[\s\S]*?<AvatarNameColorPicker/);
+  assert.match(picker, /AVATAR_NAME_COLORS/);
+  assert.match(picker, /aria-pressed=\{selected === id\}/);
+  assert.match(picker, /onChange\(\{ \.\.\.value, nameColor: id \}\)/);
+  assert.doesNotMatch(picker, /fetch\(|localStorage/);
 });

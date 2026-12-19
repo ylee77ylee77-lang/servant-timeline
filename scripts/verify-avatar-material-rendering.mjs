@@ -237,6 +237,26 @@ async function verifySharedRenderer(output, loadComponent) {
     const icons=render(AvatarIconPicker,{value:avatar,onChange:()=>{}});
     assert.equal((icons.match(/aria-expanded="true"/g)||[]).length,0);
     assert.doesNotMatch(icons,/<(?:svg|img|canvas|image)\b/);
+    const {AvatarNameColorPicker}=loadComponent(path.join(ROOT,"components/profile/AvatarControls.tsx"));
+    const {AVATAR_NAME_COLORS}=loadComponent(path.join(ROOT,"lib/profile/avatar.ts"));
+    const legacyName=render(AvatarRenderer,{config:normalizeAvatarConfig({displayMode:"name"}),displayName:"王小明",size:48});
+    assert.match(legacyName,/<text[^>]*fill="#6D55A3"[^>]*>小明<\/text>/);
+    for(const [nameColor,option] of Object.entries(AVATAR_NAME_COLORS)){
+      const named=normalizeAvatarConfig({...avatar,displayMode:"name",nameColor});
+      const colors=render(AvatarNameColorPicker,{value:named,onChange:()=>{}});
+      assert.equal((colors.match(/aria-pressed="true"/g)||[]).length,1);
+      assert.equal((colors.match(/aria-pressed="/g)||[]).length,7);
+      assert.ok(colors.includes(option.label));
+      for(const size of [32,48,80]){
+        const actual=render(AvatarRenderer,{config:named,displayName:"王小明",size});
+        assert.match(actual,new RegExp('<text[^>]*fill="'+option.color+'"[^>]*>小明</text>'));
+      }
+      for(const displayMode of ["custom","default"]){
+        const other=render(AvatarRenderer,{config:{...named,displayMode},displayName:"王小明",size:48});
+        assert.doesNotMatch(other,/<text[^>]*>小明<\/text>/);
+      }
+    }
+    console.log("Name-mark color picker and shared SVG renderer: seven colors, compact and full-size, legacy fallback passed");
     const fields=(value,group,color=null)=>render(AvatarEditorOptions,{avatar:value,onChange:()=>{},expansion:{group,color},onExpansionChange:()=>{}});
     const opened=html=>(html.match(/aria-expanded="true"/g)||[]).length;
     const hair=fields(avatar,"hairstyle");

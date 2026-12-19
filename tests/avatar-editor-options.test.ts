@@ -134,3 +134,20 @@ test("switching compatible styles preserves saved colors without adding unsuppor
     assert.deepEqual(avatar.formalOutfit?.colors,{clothing:"#345678"});
   }
 });
+
+
+test("every portrait feature choice keeps the independent name color", () => {
+  for (const style of ["masculine", "feminine"] as const) {
+    const avatar = normalizeAvatarConfig({ style, displayMode: "custom", nameColor: "teal", iconType: "bible", iconTone: "blue" });
+    for (const group of getAvatarEditorGroups(avatar, true)) {
+      for (const choice of group.choices) {
+        const next = normalizeAvatarConfig(choice.next);
+        assert.equal(next.nameColor, "teal", group.id + "/" + choice.id);
+        assert.equal(next.iconType, "bible");
+        assert.equal(next.iconTone, "blue");
+      }
+    }
+    const changedRole = selectAvatarEditorRole(avatar, style === "masculine" ? "feminine" : "masculine");
+    assert.equal(changedRole.nameColor, "teal");
+  }
+});
