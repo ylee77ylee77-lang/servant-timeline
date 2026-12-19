@@ -237,10 +237,9 @@ test("profile icon and tone selection updates a local draft without a network re
 test("avatar creation leads directly to manual male/female choice", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
   assert.doesNotMatch(source, /選擇建立方式|使用照片建立|view === "photo"|handlePhoto/);
-  assert.match(source, /choosingBase = !personalized \|\| rebuilding/);
+  assert.match(source, /choosingBase = !personalized;/);
   assert.match(source, /onClick=\{\(\) => chooseManualBase\(style\)\}/);
-  assert.match(source, /setRebuilding\(true\)/);
-  assert.match(source, /onClick=\{\(\) => setRebuilding\(false\)\}/);
+  assert.doesNotMatch(source, /重新建立|\brebuilding\b|setRebuilding/);
   assert.match(source, /iconType: current.iconType/);
   assert.match(source, /iconTone: current.iconTone/);
   assert.match(source, /nameColor: current.nameColor/);
@@ -282,11 +281,10 @@ test("cancel restores the saved draft, and a failed save retains all unsaved set
   const cancel = source.match(/const discardDisplayChanges = \(\) => \{([\s\S]*?)\n  \};/);
   assert.ok(cancel);
   assert.match(cancel[1], /setAvatar\(savedAvatar\)/);
-  assert.match(cancel[1], /setRebuilding\(false\)/);
-  assert.match(source, /if \(!response\.ok\) throw new Error[\s\S]*?setSavedAvatar\(next\);\s*setRebuilding\(false\);\s*updateAvatarConfig\(next\)/);
+  assert.match(source, /if \(!response\.ok\) throw new Error[\s\S]*?setSavedAvatar\(next\);\s*updateAvatarConfig\(next\)/);
   const errorHandler = source.match(/\} catch \(error\) \{([\s\S]*?)\} finally/);
   assert.ok(errorHandler);
-  assert.doesNotMatch(errorHandler[1], /setAvatar\(|setSavedAvatar\(|setRebuilding\(/);
+  assert.doesNotMatch(errorHandler[1], /setAvatar\(|setSavedAvatar\(/);
 });
 
 test("name color picker is shared by registration and profile and changes only a local field", () => {

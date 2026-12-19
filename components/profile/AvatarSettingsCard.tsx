@@ -2,10 +2,8 @@
 
 import { useMemo, useState } from "react";
 import {
-  ChevronLeft,
   Loader2,
   Save,
-  Sparkles,
 } from "lucide-react";
 import { AvatarEditor } from "@/components/profile/AvatarEditor";
 import { AvatarDisplayModeSelector, AvatarNameColorPicker } from "@/components/profile/AvatarControls";
@@ -39,7 +37,6 @@ export function AvatarSettingsCard({
   // immediately instead of blocking the settings card on another API request.
   const [avatar, setAvatar] = useState<AvatarConfig>(() => initialAvatar);
   const [savedAvatar, setSavedAvatar] = useState<AvatarConfig>(() => initialAvatar);
-  const [rebuilding, setRebuilding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [messageIsError, setMessageIsError] = useState(false);
@@ -51,7 +48,7 @@ export function AvatarSettingsCard({
   const headingAvatar = visibleAvatar;
   const avatarDirty = JSON.stringify(normalizeAvatarConfig(avatar))
     !== JSON.stringify(normalizeAvatarConfig(savedAvatar));
-  const choosingBase = !personalized || rebuilding;
+  const choosingBase = !personalized;
   const canSave = avatar.displayMode !== "custom" || !choosingBase;
 
   const save = async (nextConfig: AvatarConfig) => {
@@ -73,7 +70,6 @@ export function AvatarSettingsCard({
       const next = normalizeAvatarConfig(data.avatarConfig);
       setAvatar(next);
       setSavedAvatar(next);
-      setRebuilding(false);
       updateAvatarConfig(next);
       setMessage("大頭貼已儲存，之後可隨時再修改。");
     } catch (error) {
@@ -87,7 +83,6 @@ export function AvatarSettingsCard({
   const changeDisplayMode = (mode: AvatarDisplayMode) => {
     if (saving) return;
     setAvatar((current) => ({ ...current, displayMode: mode }));
-    setRebuilding(false);
     setMessage("");
     setMessageIsError(false);
   };
@@ -102,7 +97,6 @@ export function AvatarSettingsCard({
   const discardDisplayChanges = () => {
     if (saving) return;
     setAvatar(savedAvatar);
-    setRebuilding(false);
     setMessage("");
     setMessageIsError(false);
   };
@@ -117,7 +111,6 @@ export function AvatarSettingsCard({
       iconTone: current.iconTone,
       ...(current.nameColor ? { nameColor: current.nameColor } : {}),
     }));
-    setRebuilding(false);
     setMessage("");
     setMessageIsError(false);
   };
@@ -150,16 +143,6 @@ export function AvatarSettingsCard({
         <fieldset aria-label="大頭貼設定" disabled={saving} className="mt-4 min-w-0">
           {choosingBase ? (
             <>
-              {rebuilding && (
-                <button
-                  type="button"
-                  onClick={() => setRebuilding(false)}
-                  className="mb-4 flex items-center gap-1 text-sm font-black text-[#6D55A3]"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  返回
-                </button>
-              )}
               <h3 className="text-lg font-black text-[#1F2937]">選擇角色</h3>
               <p className="mt-1 text-xs font-medium leading-5 text-[#7B7B74]">
                 這只是起始模板，後面所有特徵都還能再修改。
@@ -181,21 +164,7 @@ export function AvatarSettingsCard({
               </div>
             </>
           ) : (
-            <>
-              <AvatarEditor value={avatar} onChange={changeAvatar} showPreview={false} />
-              <button
-                type="button"
-                onClick={() => {
-                  setMessage("");
-                  setMessageIsError(false);
-                  setRebuilding(true);
-                }}
-                className="mt-3 flex min-h-11 items-center gap-2 px-1 text-sm font-bold text-[#6D55A3] disabled:opacity-50"
-              >
-                <Sparkles className="h-4 w-4" />
-                重新建立
-              </button>
-            </>
+            <AvatarEditor value={avatar} onChange={changeAvatar} showPreview={false} />
           )}
         </fieldset>
       )}
@@ -210,7 +179,7 @@ export function AvatarSettingsCard({
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
           {saving ? "儲存中" : "儲存"}
         </button>
-        {(avatarDirty || rebuilding) && (
+        {avatarDirty && (
           <button
             type="button"
             onClick={discardDisplayChanges}
