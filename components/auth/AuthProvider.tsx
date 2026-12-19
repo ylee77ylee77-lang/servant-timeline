@@ -24,7 +24,7 @@ import {
 } from "@/lib/auth/registration-verification-client";
 import { AvatarEditor } from "@/components/profile/AvatarEditor";
 import { AvatarIconPicker } from "@/components/profile/AvatarIconPicker";
-import { AvatarDisplayModeSelector } from "@/components/profile/AvatarControls";
+import { AvatarDisplayModeSelector, AvatarNameColorPicker } from "@/components/profile/AvatarControls";
 import { SettingsAccordionCard } from "@/components/profile/SettingsAccordionCard";
 import { SystemAvatar } from "@/components/profile/SystemAvatar";
 import { getDefaultAvatarConfig, getDefaultRegistrationAvatarConfig, normalizeAvatarConfig, type AvatarConfig } from "@/lib/profile/avatar";
@@ -832,6 +832,13 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
                 />
                 {registrationAvatar.displayMode === "default" && (
                   <AvatarIconPicker
+                    value={registrationAvatar}
+                    onChange={setRegistrationAvatar}
+                    disabled={isRegistrationSubmitting}
+                  />
+                )}
+                {registrationAvatar.displayMode === "name" && (
+                  <AvatarNameColorPicker
                     value={registrationAvatar}
                     onChange={setRegistrationAvatar}
                     disabled={isRegistrationSubmitting}

@@ -180,7 +180,7 @@ try {
   stages.push("OTP, leading zero, origin protection, unauthenticated denial, concurrent completion, unchanged sign-in and contact invalidation");
 
   const link = await seed("LINK");
-  const linkBody = { ...registrationBody(link), avatarConfig: { displayMode: "default", iconType: "church", iconTone: "blue" } };
+  const linkBody = { ...registrationBody(link), avatarConfig: { displayMode: "default", iconType: "church", iconTone: "blue", nameColor: "blue" } };
   const opening = await request(route, { action: "verify-link", token: link.link });
   status(opening, 200, "Different browser link");
   const newCookie = cookieFrom(opening);
@@ -202,7 +202,7 @@ try {
   stages.push("Shared verified status, original browser cannot claim without proof, browser continuation");
 
   const handoff = await seed("HANDOFF");
-  const handoffBody = { ...registrationBody(handoff), avatarConfig: { displayMode: "custom", style: "feminine", pet: "eagle" } };
+  const handoffBody = { ...registrationBody(handoff), avatarConfig: { displayMode: "custom", style: "feminine", pet: "eagle", nameColor: "teal" } };
   const handoffLink = await request(route, { action: "verify-link", token: handoff.link });
   status(handoffLink, 200, "Link before handoff");
   const browserCookie = cookieFrom(handoffLink);
@@ -216,7 +216,52 @@ try {
   status(await request("/api/register", handoffBody, browserCookie), 403, "Browser loses claim after transfer");
   status(await request("/api/register", handoffBody, handoff.session), 201, "Original PWA completes registration");
   assert.equal((await request(route, undefined, browserCookie)).data.draft.status, "used_elsewhere");
-  await verifyCreated(handoff, handoffBody);
+  const avatarUserId = await verifyCreated(handoff, handoffBody);
+  // The same real authenticated profile endpoint used by personal settings.
+  // Test only the disposable registration fixture; never use an actual account.
+  const avatarBrowser = makeBrowser();
+  const avatarSession = check(await avatarBrowser.auth.signInWithPassword({
+    email: accountCodeToInternalEmail(handoff.identity.accountCode), password: handoffBody.password,
+  }), "Sign in disposable avatar fixture").session;
+  const profileAvatar = async (avatarConfig, token = avatarSession.access_token) => {
+    const headers = token ? { Authorization: "Bearer " + token } : {};
+    if (avatarConfig !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(origin + "/api/profile/avatar", {
+      method: avatarConfig === undefined ? "GET" : "PUT",
+      headers,
+      ...(avatarConfig === undefined ? {} : { body: JSON.stringify({ avatarConfig, userId: id }) }),
+      signal: AbortSignal.timeout(45_000),
+      redirect: "error",
+    });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  };
+  const named = normalizeAvatarConfig({ ...handoffBody.avatarConfig, displayMode: "name", nameColor: "coral" });
+  status(await profileAvatar(named, ""), 401, "Anonymous avatar write denied");
+  status(await profileAvatar(named), 403, "Inactive avatar write denied");
+  const otherBefore = check(await admin.from("profiles").select("avatar_config").eq("id", id).single(), "Other fixture before").avatar_config;
+  try {
+    check(await admin.from("profiles").update({ is_active: true }).eq("id", avatarUserId), "Activate disposable avatar fixture");
+    for (const config of [named, { ...named, displayMode: "default", iconType: "church" }, { ...named, displayMode: "custom" }, named]) {
+      const expected = normalizeAvatarConfig(config);
+      const saved = await profileAvatar(config);
+      status(saved, 200, "Save selected avatar mode");
+      assert.deepEqual(saved.data.avatarConfig, expected);
+      const reopened = await profileAvatar();
+      status(reopened, 200, "Read saved avatar");
+      assert.deepEqual(reopened.data.avatarConfig, expected);
+      const stored = check(await admin.from("profiles").select("avatar_config").eq("id", avatarUserId).single(), "Verify persisted name color");
+      assert.deepEqual(stored.avatar_config, expected);
+    }
+    const invalid = await profileAvatar({ ...named, nameColor: "<script>" });
+    status(invalid, 200, "Normalize unsupported name color");
+    assert.equal(Object.hasOwn(invalid.data.avatarConfig, "nameColor"), false);
+    const otherAfter = check(await admin.from("profiles").select("avatar_config").eq("id", id).single(), "Other fixture after").avatar_config;
+    assert.deepEqual(otherAfter, otherBefore, "Supplied userId must not modify another profile");
+  } finally {
+    check(await admin.from("profiles").update({ is_active: false }).eq("id", avatarUserId), "Deactivate disposable avatar fixture");
+    await avatarBrowser.auth.signOut();
+  }
+  stages.push("Authenticated personal avatar save/read, name color persistence, invalid color normalization, inactive/anonymous and cross-profile denial");
   stages.push("One-time OTP-authorized transfer, observer never receives a claim, exactly one registration");
 
   const failureCode = "reg-ci-" + randomBytes(6).toString("hex");

@@ -6,6 +6,7 @@ import {
   isAvatarPersonalized,
   normalizeAvatarConfig,
   getAvatarNameMark,
+  AVATAR_NAME_COLORS,
 } from "../lib/profile/avatar.ts";
 
 test("avatar defaults keep a clear neutral fallback", () => {
@@ -218,4 +219,27 @@ test("P2 portrait preference is explicit and safe for old JSON", () => {
   assert.equal(normalizeAvatarConfig({ ...layered, portraitVersion: "https://unsafe", glassesStyle: "<script>" }).portraitVersion, undefined);
   assert.equal(normalizeAvatarConfig({ ...layered, glassesStyle: "<script>" }).glassesStyle, undefined);
   assert.equal(normalizeAvatarConfig({ ...layered, style: "neutral" }).portraitVersion, undefined);
+});
+
+
+test("name mark colors persist as an optional, allowlisted preference across all display modes", () => {
+  assert.equal(AVATAR_NAME_COLORS.purple.color, "#6D55A3", "Legacy default remains identical");
+  const legacy = normalizeAvatarConfig({ displayMode: "name" });
+  assert.equal(Object.hasOwn(legacy, "nameColor"), false);
+  assert.equal(Object.keys(AVATAR_NAME_COLORS).length, 7);
+  for (const nameColor of Object.keys(AVATAR_NAME_COLORS)) {
+    const config = normalizeAvatarConfig({ style: "feminine", displayMode: "name", nameColor, pet: "eagle", iconType: "church", iconTone: "blue" });
+    assert.equal(config.nameColor, nameColor);
+    for (const displayMode of ["custom", "default", "name"]) {
+      const roundTrip = normalizeAvatarConfig(JSON.parse(JSON.stringify({ ...config, displayMode })));
+      assert.equal(roundTrip.nameColor, nameColor);
+      assert.equal(roundTrip.pet, "eagle");
+      assert.equal(roundTrip.iconType, "church");
+      assert.equal(roundTrip.iconTone, "blue");
+    }
+  }
+  for (const nameColor of [null, false, "#ffffff", "<script>", "constructor", "__proto__", {}, []]) {
+    assert.equal(Object.hasOwn(normalizeAvatarConfig({ displayMode: "name", nameColor }), "nameColor"), false);
+  }
+  assert.equal(isAvatarPersonalized({ ...getDefaultAvatarConfig(), nameColor: "teal" }), false);
 });

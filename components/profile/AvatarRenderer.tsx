@@ -1,7 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { getAvatarNameMark, type AvatarConfig } from "@/lib/profile/avatar";
+import { AVATAR_NAME_COLORS, getAvatarNameMark, type AvatarConfig } from "@/lib/profile/avatar";
 import { AVATAR_ICON_OPTIONS, AVATAR_ICON_TONES } from "@/lib/profile/avatar-icon";
 import { SystemIconArtwork } from "@/components/profile/SystemIconArtwork";
 import { AvatarFormalOutfitArtwork } from "@/components/profile/AvatarFormalOutfit";
@@ -147,7 +147,7 @@ export function AvatarRenderer({
             dominantBaseline="central"
             fontSize="140"
             fontWeight="800"
-            fill="#6D55A3"
+            fill={AVATAR_NAME_COLORS[avatar.nameColor ?? "purple"].color}
           >
             {nameMark}
           </text>

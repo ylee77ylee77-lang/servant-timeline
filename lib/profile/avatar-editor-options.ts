@@ -30,6 +30,7 @@ export function selectAvatarEditorRole(avatar:AvatarConfig,style:Exclude<AvatarS
     ...AVATAR_DEFAULTS[style],background:avatar.background,pet:avatar.pet,glasses:avatar.glasses,
     ...(avatar.eyewearVersion==="v1"?{eyewearVersion:avatar.eyewearVersion,glassesStyle:avatar.glassesStyle}:{}),
     displayMode:avatar.displayMode,iconType:avatar.iconType,iconTone:avatar.iconTone,
+    ...(avatar.nameColor?{nameColor:avatar.nameColor}:{}),
     ...(avatar.materialColors?{materialColors:avatar.materialColors}:{}),
     ...(avatar.lens?{lens:avatar.lens}:{}),
   };

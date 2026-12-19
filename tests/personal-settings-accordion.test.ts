@@ -74,7 +74,7 @@ test("personal settings retain local persistence and the avatar save API", () =>
   assert.match(page, /if \(!personalSettingsLoaded \|\| typeof window === "undefined"\) return;/);
   assert.match(page, /window\.localStorage\.setItem\(PERSONAL_REMINDER_STORAGE_KEY, JSON\.stringify\(personalSettings\)\)/);
   assert.match(page, /onChange=\{updatePersonalSettings\}/);
-  assert.match(avatar, /displayDirty/);
+  assert.match(avatar, /avatarDirty/);
   assert.match(avatar, /onClick=\{\(\) => void save\(avatar\)\}/);
   assert.match(avatar, /<AvatarEditor/);
   assert.match(avatar, /fetch\("\/api\/profile\/avatar"/);
