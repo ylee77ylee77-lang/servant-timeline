@@ -1,0 +1,59 @@
+export const TRAINING_BUCKET = "training-materials";
+export const MAX_TRAINING_BYTES = 25 * 1024 * 1024;
+export const TRAINING_MIME_BY_EXTENSION: Record<string, string> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+export const TRAINING_ACCEPT = Object.keys(TRAINING_MIME_BY_EXTENSION).map(ext => "." + ext).join(",");
+
+export function trainingFileInfo(file: Pick<File,"name"|"size">) {
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const mime = Object.hasOwn(TRAINING_MIME_BY_EXTENSION, extension) ? TRAINING_MIME_BY_EXTENSION[extension] : undefined;
+  if (!mime || !file.name.includes(".")) throw new Error("不支援此檔案格式。");
+  if (!file.size || file.size > MAX_TRAINING_BYTES) throw new Error("檔案須小於或等於 25 MB。");
+  const filename = file.name.replace(/[\\/\x00-\x1f\x7f]+/g, "-").slice(0, 200);
+  return { extension, mime, filename };
+}
+
+export function trainingLink(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" || url.username || url.password || url.href.length > 2000) return null;
+    return url.href;
+  } catch { return null; }
+}
+
+export type TrainingVersion = {
+  id: string; version: number; storage_path: string | null;
+  original_filename: string | null; mime_type: string | null;
+  file_size: number | null; external_url: string | null; created_at: string;
+};
+export type TrainingMaterial = {
+  id: string; title: string; category: string; training_date: string; description: string;
+  pinned: boolean; archived: boolean; updated_at: string; training_material_versions: TrainingVersion[];
+};
+export function sortedTrainingVersions(versions: TrainingVersion[]) {
+  return [...versions].sort((a,b) => b.version - a.version);
+}
+export function trainingFileLabel(version: TrainingVersion) {
+  if (version.external_url) return "影片連結";
+  return version.original_filename?.split(".").pop()?.toUpperCase() || "檔案";
+}
+export function trainingMatches(material: TrainingMaterial, query: string, category: string) {
+  const q = query.trim().toLowerCase();
+  return (!category || material.category === category)
+    && (!q || [material.title, material.category, material.description, material.training_date,
+      ...material.training_material_versions.map(v => v.original_filename ?? "")]
+      .some(value => value.toLowerCase().includes(q)));
+}

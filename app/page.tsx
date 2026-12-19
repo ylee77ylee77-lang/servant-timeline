@@ -4975,6 +4975,7 @@ export default function App() {
       <div className="flex-1 overflow-y-auto pb-28 px-5 pt-6 bg-[#FFF9F3]">
         <div className="mb-6 flex items-center justify-between gap-2 px-1">
           <h2 className="text-2xl font-extrabold text-[#1F2937] tracking-tight">報到</h2>
+          {isCoordinator && <Link href="/training" className="inline-flex min-h-11 items-center rounded-xl border border-[#00B8B8]/25 bg-white px-3 text-xs font-black text-[#007F80]">訓練資料</Link>}
           {rehearsal.available && !isCheckedIn && <button type="button" className="min-h-11 rounded-xl border border-[#785AA5]/25 bg-white px-3 text-xs font-black text-[#785AA5]" onClick={rehearsal.enter}>進入演練</button>}
         </div>
 
