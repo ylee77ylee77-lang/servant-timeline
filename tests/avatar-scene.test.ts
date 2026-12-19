@@ -227,8 +227,8 @@ test("profile icon and tone selection updates a local draft without a network re
   assert.doesNotMatch(iconHandler[1], /save\(|fetch\(/);
   assert.doesNotMatch(source, /pendingAvatar|setPendingAvatar/);
   assert.match(source, /visibleAvatar = avatar/);
-  assert.match(source, /displayDirty/);
-  assert.match(source, /儲存顯示設定/);
+  assert.match(source, /avatarDirty/);
+  assert.match(source, /saving \? "儲存中" : "儲存"/);
   assert.match(source, /取消變更/);
   assert.match(source, /onClick=\{\(\) => void save\(avatar\)\}/);
 });
@@ -258,4 +258,42 @@ test("profile live heading stays sticky in the page scroll viewport without a se
   assert.match(shared, /sticky top-0 z-30/);
   assert.doesNotMatch(card, /createPortal\(|previewHost|AvatarLivePreview/);
   assert.doesNotMatch(page, /setAvatarPreviewHost|avatarPreviewHost/);
+});
+
+test("custom creation and modification can proceed even before the display choice is saved", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
+  assert.match(source, /visibleAvatar\.displayMode === "custom"/);
+  assert.doesNotMatch(source, /disabled=\{saving \|\| (displayDirty|avatarDirty|hasUnsavedChanges)\}/);
+  assert.match(source, /avatar\.displayMode !== "custom" \|\| personalized/);
+  assert.match(source, /isAvatarPersonalized\(avatar\)/);
+});
+
+test("completing custom edits keeps the draft and returns to the only explicit save action", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
+  const complete = source.match(/const completeEdit = \(\) => \{([\s\S]*?)\n  \};/);
+  assert.ok(complete);
+  assert.match(complete[1], /displayMode: "custom"/);
+  assert.match(complete[1], /setEditCompleted\(true\)/);
+  assert.match(complete[1], /setView\("summary"\)/);
+  assert.doesNotMatch(complete[1], /save\(|fetch\(|updateAvatarConfig\(/);
+  assert.match(source, /onClick=\{completeEdit\}[\s\S]*?完成編輯/);
+  assert.match(source, /JSON\.stringify\(normalizeAvatarConfig\(avatar\)\)/);
+  assert.match(source, /JSON\.stringify\(normalizeAvatarConfig\(savedAvatar\)\)/);
+  assert.match(source, /hasUnsavedChanges = avatarDirty \|\| editCompleted/);
+  assert.equal(source.match(/onClick=\{\(\) => void save\(avatar\)\}/g)?.length, 1);
+  assert.equal(source.match(/fetch\("\/api\/profile\/avatar"/g)?.length, 1);
+});
+
+test("cancel and successful persistence reset the completed edit marker, but errors retain the draft", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "components/profile/AvatarSettingsCard.tsx"), "utf8");
+  for (const name of ["cancelEdit", "discardDisplayChanges"]) {
+    const handler = source.match(new RegExp("const " + name + " = \\(\\) => \\{([\\s\\S]*?)\\n  \\};"));
+    assert.ok(handler);
+    assert.match(handler[1], /setAvatar\(savedAvatar\)/);
+    assert.match(handler[1], /setEditCompleted\(false\)/);
+  }
+  assert.match(source, /if \(!response\.ok\) throw new Error[\s\S]*?setSavedAvatar\(next\);\s*setEditCompleted\(false\);\s*updateAvatarConfig\(next\)/);
+  const errorHandler = source.match(/\} catch \(error\) \{([\s\S]*?)\} finally/);
+  assert.ok(errorHandler);
+  assert.doesNotMatch(errorHandler[1], /setAvatar\(|setSavedAvatar\(|setEditCompleted\(|setView\(/);
 });
