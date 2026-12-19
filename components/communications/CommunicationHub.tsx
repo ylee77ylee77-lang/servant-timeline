@@ -26,6 +26,8 @@ import { createConversationCache } from "@/lib/communications/conversation-cache
 import { getChatKeyboardBounds, type ChatKeyboardBounds } from "@/lib/communications/chat-viewport";
 import { MessageVoiceRecorder } from "@/components/communications/MessageVoiceRecorder";
 import { HandwritingComposer } from "@/components/communications/HandwritingComposer";
+import { useCommunicationPresence } from "@/lib/communications/use-communication-presence";
+import { presenceLabel } from "@/lib/communications/presence";
 
 type Peer = {
   id: string;
@@ -217,6 +219,7 @@ export function CommunicationHub() {
   const [preparingCall, setPreparingCall] = useState(false);
 
   const selectedPeer = peers.find((peer) => peer.id === selectedPeerId) ?? null;
+  const presence = useCommunicationPresence(session?.access_token, canUse, open && !selectedPeer);
   const totalUnread = useMemo(
     () => peers.reduce((sum, peer) => sum + peer.unreadCount, 0),
     [peers]
@@ -1388,7 +1391,15 @@ export function CommunicationHub() {
                       onClick={() => openConversation(peer.id)}
                       className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left hover:bg-[#FFF9F3]"
                     >
-                      <SystemAvatar config={peer.avatarConfig} displayName={peer.displayName} size={46} />
+                      <span className="relative inline-flex shrink-0">
+                        <SystemAvatar config={peer.avatarConfig} displayName={peer.displayName} size={46} />
+                        <span
+                          role="img"
+                          aria-label={presenceLabel(presence?.[peer.id])}
+                          title={presenceLabel(presence?.[peer.id])}
+                          className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white ${presence?.[peer.id] === true ? "bg-[#00B8B8]" : presence?.[peer.id] === false ? "bg-[#F25D6B]" : "bg-[#7A7A73]"}`}
+                        />
+                      </span>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-black text-[#1F2937]">{peer.displayName}</div>
                         <div className="truncate text-xs font-medium text-[#7B7B74]">私人對話</div>
