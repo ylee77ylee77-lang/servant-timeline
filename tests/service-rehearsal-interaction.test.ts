@@ -75,7 +75,8 @@ test("both modes use one activation playback path while rehearsal tasks retain t
   assert.match(prefetch, /!isAdmin && !isCoordinator && \(!isServiceType\(currentService\) \|\| isCurrentServiceVoiceClosed\(\)\)/);
   assert.match(prefetch, /startupTest: true/);
   assert.doesNotMatch(prefetch, /text: VOICE_STARTUP_CONFIRMATION|rehearsalId:/);
-  assert.match(page, /voiceStartupCachedClipRef\.current\?\.key === getVoiceStartupCacheKey\(\)/);
+  const queue = page.slice(page.indexOf("const processVoiceQueue ="), page.indexOf("const processVoiceQueueRef ="));
+  assert.match(queue, /const key = getVoiceStartupCacheKey\(\);\s*let cachedStartup = activationTask !== null && voiceStartupCachedClipRef\.current\?\.key === key/);
   assert.match(page, /const activationTask = isReturnCue \? splitVoiceActivation\(nextText\) : null/);
   assert.match(page, /await playPreloadedVoiceActivation\(\{/);
   assert.match(page, /loadTask: text => fetchVoiceBlob\(text, practiceId, queueController\.signal\)/);
