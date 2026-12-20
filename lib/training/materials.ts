@@ -57,3 +57,19 @@ export function trainingMatches(material: TrainingMaterial, query: string, categ
       ...material.training_material_versions.map(v => v.original_filename ?? "")]
       .some(value => value.toLowerCase().includes(q)));
 }
+
+// A compact check-in summary uses the same current-version and publication rules
+// as the full library, independent of the user's search/archive filters.
+export function recentTrainingMaterials(materials: TrainingMaterial[]) {
+  return materials
+    .filter(material => !material.archived)
+    .flatMap(material => {
+      const version = sortedTrainingVersions(material.training_material_versions)[0];
+      return version ? [{ material, version }] : [];
+    })
+    .sort((a, b) => Number(b.material.pinned) - Number(a.material.pinned)
+      || b.material.training_date.localeCompare(a.material.training_date)
+      || b.material.updated_at.localeCompare(a.material.updated_at)
+      || a.material.id.localeCompare(b.material.id))
+    .slice(0, 2);
+}
