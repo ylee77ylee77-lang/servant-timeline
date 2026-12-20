@@ -159,7 +159,7 @@ test("manual ON from either control says activation then eligible task without o
   const toggle = page.slice(end, page.indexOf("  // The reminder setting is the default for a new session.", end));
   assert.ok(changeSettings.includes("announceVoiceActivation()"));
   assert.ok(toggle.includes("announceVoiceActivation()"));
-  assert.ok(activation.includes("selectReturnCueTask(filteredNodes, now)"));
+  assert.ok(activation.includes("selectReturnCueTask(scopedFormalReminderNodes, now)"));
   assert.ok(activation.includes("personalSettings.voiceDetailLevel, null, selected.kind"));
   assert.ok(!activation.includes('getTaskCueDetailLevel("foreground"'), "activation must not be forced simple");
   assert.ok(activation.includes("buildFirstCheckinTimelineSpeech(taskSpeech, VOICE_STARTUP_CONFIRMATION)"));
@@ -178,7 +178,7 @@ test("manual ON respects normal check-in scope; no task retains the fixed startu
   assert.ok(activation.includes("isAdmin ||"));
   assert.ok(activation.includes("showLiveTimeline && !isLoading"));
   assert.ok(!activation.includes("isNearFormalVoiceReminder("), "manual activation must not drop the task near a scheduled reminder");
-  assert.ok(activation.includes("const selected = mayAnnounceTasks ? selectReturnCueTask(filteredNodes, now) : null"));
+  assert.ok(activation.includes("const selected = mayAnnounceTasks ? selectReturnCueTask(scopedFormalReminderNodes, now) : null"));
   assert.ok(activation.includes("void playVoiceStartupConfirmation()"), "fixed cached confirmation when no task");
   assert.ok(activation.includes("speak(VOICE_STARTUP_CONFIRMATION, \"activation\")"), "queue behind an existing announcement");
   assert.ok(activation.includes("voiceProcessingRef.current || voiceQueueRef.current.length > 0"));
