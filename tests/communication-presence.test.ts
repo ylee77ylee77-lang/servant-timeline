@@ -10,11 +10,13 @@ import {
 } from "../lib/communications/presence.ts";
 
 test("presence only reports eligible peers, with no timestamps or unrelated accounts", () => {
-  assert.deepEqual(buildPeerPresence(["eligible-online", "eligible-offline"], ["eligible-online", "unrelated"]), {
-    "eligible-online": true,
-    "eligible-offline": false,
+  assert.deepEqual(buildPeerPresence(["eligible-online", "eligible-offline", "serving-online", "serving-offline"], ["eligible-online", "serving-online", "unrelated"], ["serving-online", "serving-offline", "unrelated"]), {
+    "eligible-online": "online",
+    "eligible-offline": "offline",
+    "serving-online": "serving",
+    "serving-offline": "serving",
   });
-  assert.deepEqual(buildPeerPresence([], ["unrelated"]), {});
+  assert.deepEqual(buildPeerPresence([], ["unrelated"], ["unrelated"]), {});
 });
 
 test("freshness window allows two heartbeats and polling lag", () => {
@@ -23,7 +25,8 @@ test("freshness window allows two heartbeats and polling lag", () => {
 });
 
 test("unavailable data is not reported as offline", () => {
-  assert.equal(presenceLabel(true), "上線");
-  assert.equal(presenceLabel(false), "未上線");
+  assert.equal(presenceLabel("online"), "上線");
+  assert.equal(presenceLabel("offline"), "未上線");
+  assert.equal(presenceLabel("serving"), "服事中");
   assert.equal(presenceLabel(undefined), "狀態未確認");
 });

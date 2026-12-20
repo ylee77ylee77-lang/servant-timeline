@@ -1393,12 +1393,25 @@ export function CommunicationHub() {
                     >
                       <span className="relative inline-flex shrink-0">
                         <SystemAvatar config={peer.avatarConfig} displayName={peer.displayName} size={46} />
-                        <span
-                          role="img"
-                          aria-label={presenceLabel(presence?.[peer.id])}
-                          title={presenceLabel(presence?.[peer.id])}
-                          className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white ${presence?.[peer.id] === true ? "bg-[#00B8B8]" : presence?.[peer.id] === false ? "bg-[#F25D6B]" : "bg-[#7A7A73]"}`}
-                        />
+                        {presence?.[peer.id] === "serving" ? (
+                          <svg
+                            role="img"
+                            aria-label={presenceLabel("serving")}
+                            viewBox="0 0 18 18"
+                            className="absolute -bottom-0.5 -right-0.5 h-4 w-4 overflow-visible"
+                          >
+                            <title>{presenceLabel("serving")}</title>
+                            <path d="m3 9 4 4 8-9" fill="none" stroke="white" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="m3 9 4 4 8-9" fill="none" stroke="#00B8B8" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        ) : (
+                          <span
+                            role="img"
+                            aria-label={presenceLabel(presence?.[peer.id])}
+                            title={presenceLabel(presence?.[peer.id])}
+                            className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white ${presence?.[peer.id] === "online" ? "bg-[#00B8B8]" : presence?.[peer.id] === "offline" ? "bg-[#F25D6B]" : "bg-[#7A7A73]"}`}
+                          />
+                        )}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-black text-[#1F2937]">{peer.displayName}</div>
