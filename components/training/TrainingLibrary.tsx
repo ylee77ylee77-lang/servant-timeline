@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { Bell, ChevronDown, ChevronUp, Download, ExternalLink, FolderOpen } from "lucide-react";
+import { ArrowLeft, Bell, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   TRAINING_ACCEPT, TRAINING_BUCKET, TRAINING_UNCLASSIFIED, normalizeTrainingCategory,
-  recentTrainingMaterials, sortedTrainingVersions, trainingCategoryOptions, trainingFileInfo,
-  trainingFileLabel, trainingLink, trainingMatches, type TrainingMaterial, type TrainingVersion,
+  sortedTrainingVersions, trainingCategoryOptions, trainingFileInfo, trainingFileKind,
+  trainingFileLabel, trainingLink, trainingBrowseMaterials, trainingFolders, trainingYears, trainingViewPreference,
+  type TrainingBrowseScope, type TrainingMaterial, type TrainingSort, type TrainingVersion, type TrainingViewMode,
 } from "@/lib/training/materials";
 
 const inputClass = "mt-1 min-h-11 w-full min-w-0 max-w-full rounded-xl border border-[#D9DEE7] bg-white px-3 py-2 text-base font-medium";
@@ -25,7 +26,11 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
   const [expanded, setExpanded] = useState(!embedded);
   const [materials, setMaterials] = useState<TrainingMaterial[]>([]);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("");
+  const [scope, setScope] = useState<TrainingBrowseScope>({ kind: "folders" });
+  const [year, setYear] = useState("");
+  const [sort, setSort] = useState<TrainingSort>("updated");
+  const [viewMode, setViewMode] = useState<TrainingViewMode>("details");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -38,13 +43,23 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
   const [showArchived, setShowArchived] = useState(false);
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   const previewUrl = useRef<string | null>(null);
+  const previewCloseRef = useRef<HTMLButtonElement | null>(null);
+  const previewTrigger = useRef<HTMLElement | null>(null);
   const editorRef = useRef<HTMLFormElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const listScroll = useRef(0);
+  const detailBackRef = useRef<HTMLButtonElement | null>(null);
+  const restoreListScroll = useRef(false);
+  const viewKey = "training-library-view:" + session.user.id;
   const mountedRef = useRef(false);
 
   const closePreview = () => {
     if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
     previewUrl.current = null;
     setPreview(null);
+    const trigger = previewTrigger.current;
+    previewTrigger.current = null;
+    if (trigger) window.requestAnimationFrame(() => trigger.isConnected && trigger.focus());
   };
   useEffect(() => {
     mountedRef.current = true;
@@ -54,8 +69,35 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
     };
   }, []);
   useEffect(() => {
+    if (preview) previewCloseRef.current?.focus();
+  }, [preview]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try { setViewMode(trainingViewPreference(window.localStorage.getItem(viewKey))); }
+      catch { setViewMode("details"); }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [viewKey]);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (embedded && expanded && dialog && !dialog.open) dialog.showModal();
+  }, [embedded, expanded]);
+  useEffect(() => {
     if (formOpen && expanded) editorRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [formOpen, expanded, editing]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    if (selectedId && !formOpen) {
+      if (embedded) dialogRef.current?.scrollTo({ top: 0 });
+      else window.scrollTo({ top: 0 });
+      detailBackRef.current?.focus({ preventScroll: true });
+    } else if (restoreListScroll.current) {
+      restoreListScroll.current = false;
+      if (embedded) dialogRef.current?.scrollTo({ top: listScroll.current });
+      else window.scrollTo({ top: listScroll.current });
+    }
+  }, [embedded, expanded, selectedId, formOpen]);
 
   const load = useCallback(async () => {
     if (!isCoordinator) return;
@@ -82,10 +124,40 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
     return () => window.clearTimeout(timer);
   }, [load, session.user.id]);
 
+  function changeView(mode: TrainingViewMode) {
+    setViewMode(mode);
+    try { window.localStorage.setItem(viewKey, mode); } catch { /* private mode/storage blocked */ }
+  }
+  function openScope(next: TrainingBrowseScope) {
+    setScope(next);
+    setSelectedId(null);
+    setHistoryId(null);
+    setQuery("");
+    setYear("");
+    restoreListScroll.current = false;
+    if (embedded) dialogRef.current?.scrollTo({ top: 0 });
+    else window.scrollTo({ top: 0 });
+  }
+  function selectMaterial(id: string) {
+    listScroll.current = embedded ? dialogRef.current?.scrollTop ?? 0 : window.scrollY;
+    setSelectedId(id);
+    setHistoryId(null);
+  }
+  function returnToList() {
+    restoreListScroll.current = true;
+    setSelectedId(null);
+    setHistoryId(null);
+  }
+  function closeLibrary() {
+    if (busy) return;
+    closePreview();
+    dialogRef.current?.close();
+    setExpanded(false);
+  }
   function startEdit(material?: TrainingMaterial) {
     setEditing(material?.id ?? null);
     setForm(material ? { title: material.title, category: material.category === TRAINING_UNCLASSIFIED ? "" : material.category, trainingDate: material.training_date,
-      description: material.description, pinned: material.pinned, source: "keep", link: "" } : emptyForm());
+      description: material.description, pinned: material.pinned, source: "keep", link: "" } : { ...emptyForm(), category: scope.kind === "category" && scope.category !== TRAINING_UNCLASSIFIED && trainingCategoryOptions().includes(scope.category) ? scope.category : "" });
     setFile(null);
     setError("");
     setMessage("");
@@ -134,6 +206,8 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
       }
       setFormOpen(false);
       setFile(null);
+      setShowArchived(false);
+      openScope({ kind: "category", category: categoryValue });
       setMessage(editing ? "資料已更新。" : "訓練資料已發布。");
       await load();
     } catch (e) {
@@ -152,6 +226,8 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
         .update({ archived: !material.archived, updated_at: new Date().toISOString() })
         .eq("id", material.id).select("id").single();
       if (archiveError) throw archiveError;
+      setSelectedId(null);
+      setHistoryId(null);
       setMessage(material.archived ? "已重新發布。" : "已下架，保留歷史版本。");
       await load();
     } catch { setError("無法更新發布狀態。"); }
@@ -159,6 +235,7 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
   }
   async function openFile(version: TrainingVersion, mode: "preview" | "download") {
     if (!version.storage_path || busy) return;
+    const trigger = mode === "preview" && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy(true); setError(""); setMessage("");
     try {
       const { data, error: downloadError } = await getSupabaseBrowserClient().storage.from(TRAINING_BUCKET).download(version.storage_path);
@@ -168,13 +245,14 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
       if (mode === "preview") {
         if (!mountedRef.current) { URL.revokeObjectURL(url); return; }
         closePreview();
+        previewTrigger.current = trigger;
         previewUrl.current = url;
         setPreview({ url, title: version.original_filename || "預覽" });
       } else {
         const anchor = document.createElement("a");
         anchor.href = url;
         anchor.download = version.original_filename || "訓練資料";
-        document.body.append(anchor);
+        (dialogRef.current?.open ? dialogRef.current : document.body).append(anchor);
         anchor.click();
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -196,58 +274,34 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
   if (!isCoordinator) return embedded ? null : <div className="p-6 pt-16 text-center">
     <p className="mb-4 font-bold text-[#F25D6B]">你沒有訓練資料查閱權限。</p><Link href="/" className={buttonClass}>返回主畫面</Link>
   </div>;
-  const applicable = materials.filter(m => showArchived ? m.archived : !m.archived);
-  const categories = [...new Set(applicable.map(m => m.category))].sort((a,b) => a.localeCompare(b,"zh-TW"));
-  const visible = applicable.filter(m => trainingMatches(m, query, category));
+  const applicable = materials.filter(m => m.archived === showArchived && m.training_material_versions.length > 0);
+  const folders = trainingFolders(applicable);
+  const years = trainingYears(applicable);
+  const visible = trainingBrowseMaterials(materials, { scope, query, year, sort, archived: showArchived });
+  const selected = applicable.find(m => m.id === selectedId);
+  const showFolders = scope.kind === "folders" && !query.trim() && !year;
+  const scopeTitle = scope.kind === "category" ? scope.category : scope.kind === "important" ? "重要資料" : "全部檔案";
+  const totalPublished = materials.filter(m => !m.archived && m.training_material_versions.length > 0).length;
   const setField = <K extends keyof EditForm>(key: K, value: EditForm[K]) => setForm(prev => ({ ...prev, [key]: value }));
 
-  const recent = recentTrainingMaterials(materials);
-  return <section aria-label="訓練資料與服事資訊" className={embedded ? "mb-5 min-w-0 space-y-3 text-[#1F2937]" : "mx-auto max-w-2xl space-y-4"}>
-    {!embedded && <Link href="/" className="inline-flex min-h-11 items-center text-sm font-bold text-[#785AA5]">← 返回主畫面</Link>}
-    {embedded && <div className="grid grid-cols-2 items-stretch gap-2.5">
-      <div className="flex min-w-0 flex-col rounded-[20px] border border-[#E6EAF0] bg-white p-3 shadow-sm">
-        <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-black">
-          <FolderOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-[#00A6A6]" />
-          訓練資料
-        </h3>
-        <div className="mt-2 flex-1 divide-y divide-[#E6EAF0]">
-          {loading ? <p role="status" className="py-3 text-xs text-[#64645F]">載入中…</p> :
-            recent.length === 0 ? <p className="py-3 text-xs leading-relaxed text-[#64645F]">{error ? "暫時無法讀取" : "尚未發布資料"}</p> :
-              recent.map(({ material, version }) => {
-                const link = version.external_url && trainingLink(version.external_url);
-                return <div key={material.id} className="flex min-w-0 items-center gap-1 py-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 break-words text-xs font-bold leading-relaxed" title={material.title}>{material.title}</p>
-                    <p className="mt-0.5 break-words text-[11px] leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{material.training_date.slice(5).replace("-", "/")} · {trainingFileLabel(version)}</p>
-                  </div>
-                  {link ? <a aria-label={"開啟影片：" + material.title} href={link} target="_blank" rel="noopener noreferrer" className="flex min-h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F3EEFF] text-[#785AA5]"><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
-                    <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => void openFile(version, "download")} className="flex min-h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#00B8B8]/10 text-[#007F80] disabled:opacity-50"><Download aria-hidden="true" className="h-4 w-4" /></button>}
-                </div>;
-              })}
-        </div>
-        <button type="button" aria-controls="training-library-details" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}
-          className="mt-1 flex min-h-11 w-full items-center justify-center gap-1 rounded-xl text-xs font-black text-[#007F80]">
-          {expanded ? "收起資料" : "展開全部"}{expanded ? <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" /> : <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />}
-        </button>
-      </div>
-      <div className="flex min-w-0 flex-col rounded-[20px] border border-[#E6EAF0] bg-white p-3 shadow-sm" aria-label="服事公告（尚未啟用）">
-        <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-black">
-          <Bell aria-hidden="true" className="h-4 w-4 shrink-0 text-[#F25D6B]" />服事公告
-        </h3>
-        <p className="mt-2 py-3 text-xs leading-relaxed text-[#64645F]">尚未啟用</p>
-      </div>
-    </div>}
+  const libraryContent = <div className="mx-auto min-w-0 max-w-3xl space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      {embedded ? <button type="button" className={buttonClass} disabled={busy} onClick={closeLibrary}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回報到</button> :
+        <Link href="/" className={buttonClass}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回主畫面</Link>}
+      {isAdmin && !formOpen && !showArchived && <button className={primaryClass} type="button" onClick={() => startEdit()}>＋ 新增資料</button>}
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h1 id="training-library-title" className="text-2xl font-black">訓練資料庫</h1>
+      {isAdmin && !formOpen && <button type="button" className="min-h-11 text-sm font-bold text-[#785AA5]" disabled={busy} onClick={() => { setShowArchived(v => !v); openScope({ kind: "folders" }); }}>
+        {showArchived ? "返回發布中資料" : "查看已下架資料"}
+      </button>}
+    </div>
     {error && <div role="alert" className="rounded-xl bg-[#FFF2F4] p-3 text-sm font-bold text-[#B72C42]">{error}</div>}
     {message && <div role="status" className="rounded-xl bg-[#E7F8F7] p-3 text-sm font-bold text-[#007F80]">{message}</div>}
-    <div id={embedded ? "training-library-details" : undefined} hidden={embedded && !expanded} className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {embedded ? <h3 className="text-lg font-black">全部訓練資料</h3> : <h1 className="text-2xl font-black">訓練資料</h1>}
-        {isAdmin && !formOpen && <button className={primaryClass} type="button" onClick={() => startEdit()}>＋ 新增資料</button>}
-      </div>
       {isAdmin && formOpen && <form ref={editorRef} onSubmit={submit} className="scroll-mt-40 space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
         <h2 className="text-lg font-black">{editing ? "編輯資料" : "新增訓練資料"}</h2>
         <label className="block text-sm font-bold">資料名稱<input className={inputClass} required maxLength={120} value={form.title} onChange={e => setField("title", e.target.value)} /></label>
-        <div className={embedded ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm font-bold">分類（選填）
             <select className={inputClass} value={form.category} onChange={e => setField("category", e.target.value)}>
               <option value="">{TRAINING_UNCLASSIFIED}</option>
@@ -261,7 +315,8 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
         <label className="block text-sm font-bold">資料來源<select className={inputClass} value={form.source} onChange={e => { setField("source", e.target.value); setFile(null); }}>
           {editing && <option value="keep">保留現有檔案／連結</option>}<option value="file">{editing ? "上傳新版本" : "上傳檔案"}</option><option value="link">影片連結</option>
         </select></label>
-        {form.source === "file" && <label className="block text-sm font-bold">檔案<input key={String(editing)} type="file" className={inputClass + " file:mr-2 file:rounded-lg file:border-0 file:bg-[#F3EEFF] file:px-2 file:py-1 file:text-[#785AA5]"} required accept={TRAINING_ACCEPT} onChange={e => setFile(e.target.files?.[0] ?? null)} />
+        {form.source === "file" && <label className="block text-sm font-bold">檔案<input key={String(editing)} type="file" className={inputClass + " file:mr-2 file:rounded-lg file:border-0 file:bg-[#F3EEFF] file:px-2 file:py-1 file:text-[#785AA5]"} required={!file} accept={TRAINING_ACCEPT} onChange={e => setFile(e.target.files?.[0] ?? null)} />
+          {file && <span className="mt-1 block break-all text-xs font-bold text-[#007F80]">已選擇：{file.name}</span>}
           <span className="mt-1 block text-xs font-medium text-[#64645F]">PDF、Excel、Word、PPT、圖片、CSV，每份最多 25 MB。</span>
         </label>}
         {form.source === "link" && <label className="block text-sm font-bold">影片網址<input type="url" required className={inputClass} placeholder="https://" maxLength={2000} value={form.link} onChange={e => setField("link", e.target.value)} /></label>}
@@ -270,23 +325,76 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
           <button type="submit" className={primaryClass} disabled={busy}>{busy ? "處理中…" : editing ? "儲存" : "發布"}</button>
         </div>
       </form>}
-      <div className={embedded ? "grid gap-2" : "grid gap-2 sm:grid-cols-[1fr_180px]"}>
-        <input aria-label="搜尋訓練資料" type="search" className={inputClass} placeholder="搜尋名稱、日期或關鍵字" value={query} onChange={e => setQuery(e.target.value)} />
-        <select aria-label="依分類篩選" className={inputClass} value={category} onChange={e => setCategory(e.target.value)}>
-          <option value="">所有分類</option>{categories.map(c => <option key={c}>{c}</option>)}
-        </select>
-      </div>
-      {isAdmin && <button type="button" className="min-h-11 text-sm font-bold text-[#785AA5]" onClick={() => {setShowArchived(v=>!v);setCategory("");setHistoryId(null);}}>{showArchived ? "返回發布中資料" : "查看已下架資料"}</button>}
-      {loading ? <p role="status" className="py-8 text-center text-sm text-[#64645F]">正在載入資料…</p> :
-        !visible.length ? <div className="rounded-[24px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">
-          {error ? <button className={buttonClass} type="button" onClick={() => void load()}>重新載入</button> : query || category ? "沒有符合的資料。" : showArchived ? "尚無下架資料。" : "尚未發布訓練資料。"}
-        </div> : visible.map(material => {
+    {!formOpen && <>
+      {showArchived && <p className="rounded-xl bg-[#F3EEFF] p-3 text-sm font-bold text-[#785AA5]">已下架資料（僅管理員可見）</p>}
+      {!selected && <>
+        <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-2">
+          <input aria-label="搜尋訓練資料" type="search" className={inputClass} placeholder="搜尋檔案" value={query} onChange={e => setQuery(e.target.value)} />
+          <select aria-label="依年份篩選" className={inputClass} value={year} onChange={e => setYear(e.target.value)}>
+            <option value="">所有年份</option>{years.map(y => <option key={y} value={y}>{y} 年</option>)}
+          </select>
+        </div>
+        {loading ? <p role="status" className="py-8 text-center text-sm text-[#64645F]">正在載入資料…</p> :
+          error && !applicable.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-5 text-center"><button className={buttonClass} type="button" onClick={() => void load()}>重新載入</button></div> :
+          showFolders ? <>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" className={buttonClass + " gap-2"} onClick={() => openScope({ kind: "all" })}>全部檔案 <span className="text-xs text-[#64645F]">{applicable.length}</span></button>
+              <button type="button" className={buttonClass + " gap-2"} onClick={() => openScope({ kind: "important" })}>重要資料 <span className="text-xs text-[#64645F]">{applicable.filter(m => m.pinned).length}</span></button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" aria-label="分類資料夾">
+              {folders.map(folder => <button key={folder.category} type="button" onClick={() => openScope({ kind: "category", category: folder.category })}
+                className="flex min-h-[100px] min-w-0 flex-col items-start gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 text-left shadow-sm transition-colors hover:border-[#00B8B8] focus-visible:outline-[#007F80]">
+                <Folder aria-hidden="true" className="h-8 w-8 shrink-0 fill-[#00B8B8]/10 text-[#008C8C]" />
+                <span className="w-full break-words text-sm font-black">{folder.category}</span>
+                <span className="text-xs text-[#64645F]">{folder.count} 份資料</span>
+              </button>)}
+            </div>
+          </> : <>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={buttonClass + " gap-1"} onClick={() => openScope({ kind: "folders" })}><ArrowLeft aria-hidden="true" className="h-4 w-4" />分類資料夾</button>
+              <h2 className="min-w-0 flex-1 break-words text-base font-black">{scopeTitle} <span className="text-xs font-medium text-[#64645F]">（{visible.length}）</span></h2>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="group" aria-label="檔案檢視模式" className="inline-flex min-w-0 rounded-xl border border-[#D9DEE7] bg-white p-1">
+                {([{ mode: "icons", label: "圖示", Icon: LayoutGrid }, { mode: "details", label: "詳細資訊", Icon: List }] as const).map(({ mode, label, Icon }) =>
+                  <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
+              </div>
+              <select aria-label="檔案排序" className="min-h-11 min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-2 text-sm font-medium" value={sort} onChange={e => setSort(e.target.value as TrainingSort)}>
+                <option value="updated">最新更新</option><option value="date">訓練日期</option><option value="name">名稱</option>
+              </select>
+            </div>
+            {!visible.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">{query.trim() || year ? "沒有符合的資料。" : "尚無資料。"}</div> :
+              <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "圖示檢視" : "詳細資訊檢視"}>
+                {visible.map(material => {
+                  const version = sortedTrainingVersions(material.training_material_versions)[0];
+                  const link = version.external_url && trainingLink(version.external_url);
+                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
+                    <button type="button" onClick={() => selectMaterial(material.id)} aria-label={"查看：" + material.title}
+                      className={viewMode === "icons" ? "flex min-h-[132px] w-full min-w-0 flex-col items-center justify-center gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
+                      <FileKindIcon version={version} large={viewMode === "icons"} />
+                      <span className="min-w-0 max-w-full space-y-1">
+                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
+                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
+                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
+                      </span>
+                    </button>
+                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
+                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => void openFile(version, "download")} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
+                  </div>;
+                })}
+              </div>}
+          </>}
+      </>}
+      {selected && (() => {
+          const material = selected;
           const versions = sortedTrainingVersions(material.training_material_versions);
           const latest = versions[0];
-          return <article key={material.id} className="space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
+          return <>
+            <button ref={detailBackRef} type="button" className={buttonClass + " gap-1"} onClick={returnToList}><ArrowLeft aria-hidden="true" className="h-4 w-4" />返回檔案清單</button>
+            <article key={material.id} className="space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#64645F]">
               {material.pinned && <span className="rounded-full bg-[#F3EEFF] px-2 py-1 text-[#785AA5]">置頂</span>}
-              <span>{material.training_date}</span><span>·</span><span className="break-all">{material.category}</span>
+              <span>{material.training_date}</span><span>·</span><span className="break-all">{normalizeTrainingCategory(material.category)}</span>
             </div>
             <h2 className="break-words text-lg font-black">{material.title}</h2>
             {material.description && <p className="whitespace-pre-wrap break-words text-sm text-[#64645F]">{material.description}</p>}
@@ -307,14 +415,47 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
               {!material.archived && <button className={buttonClass} type="button" disabled={busy} onClick={() => startEdit(material)}>編輯／更新版本</button>}
               <button className={buttonClass} type="button" disabled={busy} onClick={() => void changeArchive(material)}>{material.archived ? "重新發布" : "下架"}</button>
             </div>}
-          </article>;
-        })}
-      <p className="px-1 text-xs text-[#64645F]">Office 文件可下載後，使用手機或電腦的相容應用程式開啟。</p>
-    </div>
-    {preview && <div role="dialog" aria-modal="true" aria-label={preview.title} className="fixed inset-0 z-[100] flex flex-col gap-3 bg-[#FFF9F3] p-3 pt-[max(12px,env(safe-area-inset-top))]">
-      <div className="flex items-center justify-between gap-2"><h2 className="min-w-0 break-all text-sm font-bold">{preview.title}</h2><button type="button" className={buttonClass} onClick={closePreview}>關閉</button></div>
+          </article></>;
+        })()}
+    </>}
+  </div>;
+  const filePreview = preview && <div role="dialog" aria-modal="true" aria-label={preview.title} className="fixed inset-0 z-[100] flex flex-col gap-3 bg-[#FFF9F3] p-3 pt-[max(12px,env(safe-area-inset-top))]">
+      <div className="flex items-center justify-between gap-2"><h2 className="min-w-0 break-all text-sm font-bold">{preview.title}</h2><button ref={previewCloseRef} type="button" className={buttonClass} onClick={closePreview}>關閉</button></div>
       <iframe className="min-h-0 flex-1 rounded-xl border bg-white" title={preview.title} src={preview.url} />
       <a href={preview.url} target="_blank" rel="noopener noreferrer" className={buttonClass}>以新視窗開啟</a>
-    </div>}
+    </div>;
+  return <section aria-label="訓練資料與服事資訊" className={embedded ? "mb-5 min-w-0 text-[#1F2937]" : "mx-auto max-w-3xl"}>
+    {embedded ? <>
+      <div className="grid grid-cols-2 items-stretch gap-2.5">
+        <button type="button" aria-haspopup="dialog" aria-expanded={expanded} onClick={() => { setExpanded(true); if (!formOpen && !loading) void load(); }}
+          className="flex min-h-[100px] min-w-0 flex-col items-start gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 text-left shadow-sm">
+          <span className="flex w-full items-center gap-1.5 text-sm font-black"><FolderOpen aria-hidden="true" className="h-5 w-5 shrink-0 text-[#00A6A6]" />訓練資料<ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 shrink-0 text-[#007F80]" /></span>
+          <span className="text-xs text-[#64645F]">{loading ? "載入中…" : error && !totalPublished ? "點入查看" : totalPublished + " 份資料"}</span>
+          <span className="mt-auto text-xs font-black text-[#007F80]">開啟檔案庫</span>
+        </button>
+        <div className="flex min-w-0 flex-col gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 shadow-sm" aria-label="服事公告（尚未啟用）">
+          <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-black"><Bell aria-hidden="true" className="h-5 w-5 shrink-0 text-[#F25D6B]" />服事公告</h3>
+          <p className="text-xs leading-relaxed text-[#64645F]">尚未啟用</p>
+        </div>
+      </div>
+      <dialog ref={dialogRef} aria-labelledby="training-library-title" onCancel={event => { event.preventDefault(); if (preview) closePreview(); else closeLibrary(); }} onClose={() => setExpanded(false)}
+        className="fixed inset-0 m-0 h-[100dvh] max-h-none w-full max-w-none overflow-y-auto overscroll-contain border-0 bg-[#FFF9F3] px-4 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))] text-[#1F2937]">
+        {expanded && <><div inert={!!preview}>{libraryContent}</div>{filePreview}</>}
+      </dialog>
+    </> : <><div inert={!!preview}>{libraryContent}</div>{filePreview}</>}
   </section>;
+}
+
+function FileKindIcon({ version, large }: { version?: TrainingVersion; large: boolean }) {
+  const kind = trainingFileKind(version);
+  const { Icon, color } = {
+    pdf: { Icon: FileText, color: "text-[#F25D6B]" },
+    spreadsheet: { Icon: FileSpreadsheet, color: "text-[#007F80]" },
+    document: { Icon: FileText, color: "text-[#785AA5]" },
+    presentation: { Icon: Presentation, color: "text-[#B45309]" },
+    image: { Icon: Image, color: "text-[#785AA5]" },
+    video: { Icon: Video, color: "text-[#785AA5]" },
+    other: { Icon: File, color: "text-[#64645F]" },
+  }[kind];
+  return <Icon aria-hidden="true" className={color + (large ? " h-12 w-12 shrink-0" : " h-8 w-8 shrink-0")} />;
 }

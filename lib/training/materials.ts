@@ -68,24 +68,73 @@ export function trainingFileLabel(version: TrainingVersion) {
 }
 export function trainingMatches(material: TrainingMaterial, query: string, category: string) {
   const q = query.trim().toLowerCase();
-  return (!category || material.category === category)
-    && (!q || [material.title, material.category, material.description, material.training_date,
+  const materialCategory = normalizeTrainingCategory(material.category);
+  return (!category || materialCategory === category)
+    && (!q || [material.title, materialCategory, material.description, material.training_date,
       ...material.training_material_versions.map(v => v.original_filename ?? "")]
       .some(value => value.toLowerCase().includes(q)));
 }
 
-// A compact check-in summary uses the same current-version and publication rules
-// as the full library, independent of the user's search/archive filters.
-export function recentTrainingMaterials(materials: TrainingMaterial[]) {
+export type TrainingViewMode = "details" | "icons";
+export type TrainingSort = "updated" | "date" | "name";
+export type TrainingBrowseScope =
+  | { kind: "folders" | "all" | "important" }
+  | { kind: "category"; category: string };
+
+export function trainingViewPreference(value: string | null): TrainingViewMode {
+  return value === "icons" ? "icons" : "details";
+}
+
+// These are virtual folders, not storage paths. Keep empty preset folders and
+// preserve any legacy categories without changing existing records or files.
+export function trainingFolders(materials: TrainingMaterial[]) {
+  const counts = new Map<string, number>();
+  for (const material of materials) {
+    const category = normalizeTrainingCategory(material.category);
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  const presets: string[] = [...TRAINING_CATEGORIES];
+  const legacy = [...counts.keys()].filter(c => !presets.includes(c) && c !== TRAINING_UNCLASSIFIED)
+    .sort((a, b) => a.localeCompare(b, "zh-TW"));
+  return [...presets, ...legacy, TRAINING_UNCLASSIFIED].map(category => ({
+    category, count: counts.get(category) ?? 0,
+  }));
+}
+
+export function trainingYears(materials: TrainingMaterial[]) {
+  return [...new Set(materials.map(m => m.training_date.slice(0, 4)).filter(y => /^\d{4}$/.test(y)))]
+    .sort((a, b) => b.localeCompare(a));
+}
+
+export function trainingBrowseMaterials(
+  materials: TrainingMaterial[],
+  options: { scope: TrainingBrowseScope; query: string; year: string; sort: TrainingSort; archived: boolean }
+) {
+  const { scope, query, year, sort, archived } = options;
+  const category = scope.kind === "category" ? scope.category : "";
   return materials
-    .filter(material => !material.archived)
-    .flatMap(material => {
-      const version = sortedTrainingVersions(material.training_material_versions)[0];
-      return version ? [{ material, version }] : [];
-    })
-    .sort((a, b) => Number(b.material.pinned) - Number(a.material.pinned)
-      || b.material.training_date.localeCompare(a.material.training_date)
-      || b.material.updated_at.localeCompare(a.material.updated_at)
-      || a.material.id.localeCompare(b.material.id))
-    .slice(0, 2);
+    .filter(m => m.archived === archived && m.training_material_versions.length > 0
+      && (scope.kind !== "important" || m.pinned)
+      && (!year || m.training_date.slice(0, 4) === year)
+      && trainingMatches(m, query, category))
+    .sort((a, b) => {
+      const pinned = Number(b.pinned) - Number(a.pinned);
+      const byUpdated = Date.parse(b.updated_at) - Date.parse(a.updated_at);
+      const byDate = b.training_date.localeCompare(a.training_date);
+      const byName = a.title.localeCompare(b.title, "zh-TW");
+      return pinned || (sort === "name" ? byName : sort === "date" ? byDate : byUpdated)
+        || byUpdated || byDate || byName || a.id.localeCompare(b.id);
+    });
+}
+
+export function trainingFileKind(version: TrainingVersion | undefined) {
+  if (!version) return "other";
+  if (version.external_url) return "video";
+  const extension = version.original_filename?.split(".").pop()?.toLowerCase();
+  if (extension === "pdf" || version.mime_type === "application/pdf") return "pdf";
+  if (["xls", "xlsx", "csv"].includes(extension ?? "")) return "spreadsheet";
+  if (["doc", "docx"].includes(extension ?? "")) return "document";
+  if (["ppt", "pptx"].includes(extension ?? "")) return "presentation";
+  if (version.mime_type?.startsWith("image/")) return "image";
+  return "other";
 }

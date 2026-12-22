@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, recentTrainingMaterials, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
+import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, trainingBrowseMaterials, trainingFolders, trainingYears, trainingViewPreference, trainingFileKind, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
 test("Excel and standard training files have explicit MIME and support uppercase extensions", () => {
   assert.equal(trainingFileInfo({ name: "總招.XLSX", size: 100 }).mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   assert.equal(trainingFileInfo({ name: "總招.xls", size: 100 }).mime, "application/vnd.ms-excel");
@@ -23,26 +23,79 @@ test("Latest version comes first without changing input", () => {
 });
 
 
-test("Report summary shows two published, latest-version materials, with pinned first", () => {
-  const version = (n: number) => ({ version: n } as TrainingVersion);
-  const doc = (id: string, date: string, pinned = false, archived = false, versions = [version(1)]) => ({
-    id, title: id, category: "訓練", training_date: date, pinned, archived, updated_at: date,
-    description: "", training_material_versions: versions,
-  } satisfies TrainingMaterial);
+const version = (n: number, filename = "資料.pdf") => ({
+  id: String(n), version: n, original_filename: filename, storage_path: "test/" + filename,
+  mime_type: "application/pdf", external_url: null, created_at: "2026-12-20", file_size: 12,
+} satisfies TrainingVersion);
+const doc = (id: string, category: string, date: string, {
+  updated = date, pinned = false, archived = false, versions = [version(1)],
+} = {}) => ({
+  id, title: id, category, training_date: date, pinned, archived, updated_at: updated,
+  description: "", training_material_versions: versions,
+} satisfies TrainingMaterial);
+
+const browseOptions = {
+  scope: { kind: "all" } as const, query: "", year: "", sort: "updated" as const, archived: false,
+};
+
+test("Folders include all seven choices, empty folders and legacy categories without rewriting existing records", () => {
   const docs = [
-    doc("unpublished", "2026-12-25", false, false, []),
-    doc("old", "2026-11-01"),
-    doc("archived", "2026-12-24", true, true),
-    doc("new", "2026-12-20", false, false, [version(1), version(3), version(2)]),
-    doc("pinned", "2026-10-01", true),
+    doc("a", "總招訓練", "2026-12-20"),
+    doc("b", " ", "2025-12-20"),
+    doc("c", "既有自訂分類", "2026-01-01"),
+    doc("d", "總招訓練", "2026-11-20"),
   ];
-  const recent = recentTrainingMaterials(docs);
-  assert.deepEqual(recent.map(item => [item.material.id, item.version.version]), [["pinned", 1], ["new", 3]]);
-  assert.equal(docs[0].id, "unpublished");
-  assert.equal(docs[3].training_material_versions[0].version, 1);
-  assert.deepEqual(recentTrainingMaterials([docs[0], docs[2]]), []);
+  assert.deepEqual(trainingFolders(docs), [
+    {category: "總招訓練", count: 2}, {category: "服事流程", count: 0},
+    {category: "崇拜須知", count: 0}, {category: "聖餐服事", count: 0},
+    {category: "緊急應變", count: 0}, {category: "參考資料", count: 0},
+    {category: "既有自訂分類", count: 1}, {category: "未分類", count: 1},
+  ]);
+  assert.equal(docs[1].category, " ");
+  assert.deepEqual(trainingYears(docs), ["2026", "2025"]);
+  assert.equal(trainingFolders([]).length, 7);
 });
 
+test("File browser excludes archived or unpublished materials and sorts by latest update with pinned first", () => {
+  const docs = [
+    doc("old", "服事流程", "2026-12-20", {updated: "2026-12-21"}),
+    doc("recent-update", "聖餐服事", "2025-01-01", {updated: "2026-12-22"}),
+    doc("hidden", "服事流程", "2026-12-23", {archived: true, pinned: true}),
+    doc("draft", "參考資料", "2026-12-23", {versions: []}),
+    doc("pinned", "參考資料", "2025-01-01", {pinned: true, versions: [version(1), version(3), version(2)]}),
+  ];
+  assert.deepEqual(trainingBrowseMaterials(docs, browseOptions).map(m => m.id), ["pinned", "recent-update", "old"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, archived: true}).map(m => m.id), ["hidden"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, scope: {kind: "important"}}).map(m => m.id), ["pinned"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, sort: "date"}).map(m => m.id), ["pinned", "old", "recent-update"]);
+  assert.deepEqual(docs.map(m => m.id), ["old", "recent-update", "hidden", "draft", "pinned"]);
+  assert.equal(sortedTrainingVersions(docs[4].training_material_versions)[0].version, 3);
+});
+
+test("Search can cross folders or combine a selected category and year; old version filenames remain searchable", () => {
+  const docs = [
+    doc("Alpha", "服事流程", "2026-12-01", {versions: [version(1, "歷史檔.xlsx"), version(2, "新版.xlsx")]}),
+    doc("Beta", "聖餐服事", "2025-12-01", {versions: [version(1, "歷史檔.xlsx")]}),
+    doc("Gamma", "", "2026-01-01"),
+  ];
+  const cross = trainingBrowseMaterials(docs, {...browseOptions, scope: {kind:"folders"}, query: "歷史檔"});
+  assert.deepEqual(cross.map(m => m.id), ["Alpha", "Beta"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, scope: {kind:"category", category:"服事流程"}, query:"xlsx", year:"2026"}).map(m=>m.id), ["Alpha"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, scope: {kind:"category", category:"未分類"}}).map(m=>m.id), ["Gamma"]);
+  assert.deepEqual(trainingBrowseMaterials(docs, {...browseOptions, year:"2024"}), []);
+});
+
+test("File type icons and remembered view are safe with old or unsupported values", () => {
+  assert.equal(trainingFileKind(version(1)), "pdf");
+  assert.equal(trainingFileKind({...version(1,"表格.XLSX"), mime_type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), "spreadsheet");
+  assert.equal(trainingFileKind({...version(1,"報告.docx"), mime_type:null}), "document");
+  assert.equal(trainingFileKind({...version(1,"投影片.pptx"), mime_type:null}), "presentation");
+  assert.equal(trainingFileKind({...version(1,"照片.jpg"), mime_type:"image/jpeg"}), "image");
+  assert.equal(trainingFileKind({...version(1), external_url:"https://example.com/video"}), "video");
+  assert.equal(trainingFileKind(undefined), "other");
+  assert.equal(trainingViewPreference("icons"), "icons");
+  for (const invalid of [null, "", "detail", "unsupported", "details"]) assert.equal(trainingViewPreference(invalid), "details");
+});
 
 test("Optional training categories use the six requested choices and default to unclassified", () => {
   const expected = ["總招訓練", "服事流程", "崇拜須知", "聖餐服事", "緊急應變", "參考資料"];
