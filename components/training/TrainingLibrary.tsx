@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowLeft, Bell, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
+import TrainingImageThumbnail from "@/components/training/TrainingImageThumbnail";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
@@ -356,7 +357,7 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div role="group" aria-label="檔案檢視模式" className="inline-flex min-w-0 rounded-xl border border-[#D9DEE7] bg-white p-1">
-                {([{ mode: "icons", label: "圖示", Icon: LayoutGrid }, { mode: "details", label: "詳細資訊", Icon: List }] as const).map(({ mode, label, Icon }) =>
+                {([{ mode: "icons", label: "縮圖", Icon: LayoutGrid }, { mode: "details", label: "詳細資訊", Icon: List }] as const).map(({ mode, label, Icon }) =>
                   <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
               </div>
               <select aria-label="檔案排序" className="min-h-11 min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-2 text-sm font-medium" value={sort} onChange={e => setSort(e.target.value as TrainingSort)}>
@@ -364,14 +365,15 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
               </select>
             </div>
             {!visible.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">{query.trim() || year ? "沒有符合的資料。" : "尚無資料。"}</div> :
-              <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "圖示檢視" : "詳細資訊檢視"}>
+              <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
                 {visible.map(material => {
                   const version = sortedTrainingVersions(material.training_material_versions)[0];
                   const link = version.external_url && trainingLink(version.external_url);
                   return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
                     <button type="button" onClick={() => selectMaterial(material.id)} aria-label={"查看：" + material.title}
-                      className={viewMode === "icons" ? "flex min-h-[132px] w-full min-w-0 flex-col items-center justify-center gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
-                      <FileKindIcon version={version} large={viewMode === "icons"} />
+                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
+                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
+                        <FileKindIcon version={version} large={false} />}
                       <span className="min-w-0 max-w-full space-y-1">
                         <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
                         <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
