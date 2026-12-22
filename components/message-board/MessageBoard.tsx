@@ -57,8 +57,8 @@ export function MessageBoard() {
   }, [api]);
   useEffect(() => {
     const controller = new AbortController();
-    void refreshSummary(controller.signal);
-    return () => controller.abort();
+    const timer = window.setTimeout(() => { void refreshSummary(controller.signal); }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
   }, [refreshSummary]);
 
   async function load(nextThread: Post | null, nextReview: boolean, offset = 0) {

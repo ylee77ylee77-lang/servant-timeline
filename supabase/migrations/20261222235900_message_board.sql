@@ -107,7 +107,7 @@ begin
     hits=case when r.window_start<clock_timestamp()-interval '1 minute' then 1 else r.hits+1 end,
     window_start=case when r.window_start<clock_timestamp()-interval '1 minute' then clock_timestamp() else r.window_start end
   returning hits into hits_now;
-  if hits_now > case when bucket_name='write' then 8 else 40 end then raise exception 'board_rate_limit'; end if;
+  if hits_now > (case when bucket_name='write' then 8 else 40 end) then raise exception 'board_rate_limit'; end if;
   if p_action in ('create','edit') and (p_original is null or char_length(trim(p_original)) not between 1 and 500 or p_visibility is null or p_visibility not in ('visible','masked','hidden') or p_display is null) then raise exception 'board_invalid'; end if;
   if p_action='create' then
     if p_parent is not null then
