@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowLeft, Bell, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import TrainingImageThumbnail from "@/components/training/TrainingImageThumbnail";
+import { openTrainingPreviewWindow, closeBlankTrainingPreviewWindow, showTrainingPreviewWindow, retainTrainingPreviewUrl } from "@/lib/training/file-preview";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
@@ -237,6 +238,8 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
   async function openFile(version: TrainingVersion, mode: "preview" | "download") {
     if (!version.storage_path || busy) return;
     const trigger = mode === "preview" && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Open before awaiting storage, while browser user activation is valid.
+    const popup = mode === "preview" ? openTrainingPreviewWindow() : null;
     setBusy(true); setError(""); setMessage("");
     try {
       const { data, error: downloadError } = await getSupabaseBrowserClient().storage.from(TRAINING_BUCKET).download(version.storage_path);
@@ -244,7 +247,21 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
       const blob = new Blob([data], { type: version.mime_type || "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       if (mode === "preview") {
-        if (!mountedRef.current) { URL.revokeObjectURL(url); return; }
+        if (!mountedRef.current) {
+          closeBlankTrainingPreviewWindow(popup);
+          URL.revokeObjectURL(url);
+          return;
+        }
+        const result = showTrainingPreviewWindow(popup, url);
+        if (result === "opened" && popup) {
+          retainTrainingPreviewUrl(popup, url);
+          return;
+        }
+        if (result === "cancelled") {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        // Popup blocked or navigation failed: keep the existing inline preview.
         closePreview();
         previewTrigger.current = trigger;
         previewUrl.current = url;
@@ -258,15 +275,17 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
       }
-    } catch { setError("無法取得檔案，請確認連線或重新整理。"); }
-    finally { setBusy(false); }
+    } catch {
+      closeBlankTrainingPreviewWindow(popup);
+      if (mountedRef.current) setError("無法取得檔案，請確認連線或重新整理。");
+    } finally { if (mountedRef.current) setBusy(false); }
   }
   function fileActions(version: TrainingVersion) {
     const link = version.external_url && trainingLink(version.external_url);
     const previewable = version.mime_type === "application/pdf" || version.mime_type?.startsWith("image/");
     return <div className="flex flex-wrap gap-2">
       {link ? <a className={buttonClass} href={link} target="_blank" rel="noopener noreferrer">開啟影片</a> : <>
-        {previewable && <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "preview")}>查閱</button>}
+        {previewable && <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "preview")}>查閱<ExternalLink aria-hidden="true" className="ml-1 h-3.5 w-3.5" /></button>}
         <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "download")}>下載</button>
       </>}
     </div>;
