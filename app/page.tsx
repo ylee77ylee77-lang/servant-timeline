@@ -34,6 +34,7 @@ import {
 import { BrowserQRCodeReader } from '@zxing/browser';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { MyServiceDashboard } from '@/components/service/MyServiceDashboard';
+import TrainingLibrary from '@/components/training/TrainingLibrary';
 import { LiveServiceStatusDashboard } from '@/components/service/LiveServiceStatusDashboard';
 import { AvatarSettingsCard } from '@/components/profile/AvatarSettingsCard';
 import { SystemAvatar } from '@/components/profile/SystemAvatar';
@@ -5226,6 +5227,7 @@ export default function App() {
               </div>
             ) : null}
 
+        {isCoordinator && <TrainingLibrary key={session.user.id} embedded />}
       </div>
     );
   };
