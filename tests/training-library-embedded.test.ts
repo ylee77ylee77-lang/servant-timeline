@@ -27,3 +27,16 @@ test("Two-column summary expands the same full library and the announcement rema
   assert.match(component, /服事公告（尚未啟用）/);
   assert.match(route, /<TrainingLibrary \/>/);
 });
+
+
+test("Publish and edit both use the optional native category dropdown and normalized category", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  assert.match(component, /分類（選填）\s*<select className=\{inputClass\} value=\{form\.category\}/);
+  assert.match(component, /<option value="">\{TRAINING_UNCLASSIFIED\}<\/option>/);
+  assert.match(component, /trainingCategoryOptions\(materials\.find\(m => m\.id === editing\)\?\.category\)/);
+  assert.doesNotMatch(component, /<select[^>]*required[^>]*value=\{form\.category\}/);
+  assert.match(component, /categoryValue = normalizeTrainingCategory\(form\.category\)/);
+  assert.match(component, /if \(!title \|\| !form\.trainingDate\)/);
+  assert.match(component, /\.update\(\{ title, category: categoryValue,/);
+  assert.match(component, /p_category: categoryValue,/);
+});

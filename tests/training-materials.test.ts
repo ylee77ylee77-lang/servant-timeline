@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, recentTrainingMaterials, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
+import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, recentTrainingMaterials, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
 test("Excel and standard training files have explicit MIME and support uppercase extensions", () => {
   assert.equal(trainingFileInfo({ name: "總招.XLSX", size: 100 }).mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   assert.equal(trainingFileInfo({ name: "總招.xls", size: 100 }).mime, "application/vnd.ms-excel");
@@ -41,4 +41,19 @@ test("Report summary shows two published, latest-version materials, with pinned 
   assert.equal(docs[0].id, "unpublished");
   assert.equal(docs[3].training_material_versions[0].version, 1);
   assert.deepEqual(recentTrainingMaterials([docs[0], docs[2]]), []);
+});
+
+
+test("Optional training categories use the six requested choices and default to unclassified", () => {
+  const expected = ["總招訓練", "服事流程", "崇拜須知", "聖餐服事", "緊急應變", "參考資料"];
+  assert.deepEqual(trainingCategoryOptions(), expected);
+  assert.deepEqual(trainingCategoryOptions("未分類"), expected);
+  assert.deepEqual(trainingCategoryOptions("聖餐服事"), expected);
+  for (const value of ["", " ", "\t"]) assert.equal(normalizeTrainingCategory(value), "未分類");
+  for (const choice of expected) assert.equal(normalizeTrainingCategory(choice), choice);
+  assert.deepEqual(trainingCategoryOptions("既有自訂分類"), [...expected, "既有自訂分類"]);
+  assert.equal(normalizeTrainingCategory("既有自訂分類"), "既有自訂分類");
+  const material = { title: "測試", category: normalizeTrainingCategory(""), description: "", training_date: "2026-12-22", training_material_versions: [] } as unknown as TrainingMaterial;
+  assert.equal(trainingMatches(material, "", "未分類"), true);
+  assert.equal(trainingMatches(material, "", "總招訓練"), false);
 });

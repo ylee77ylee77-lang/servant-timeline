@@ -1,5 +1,21 @@
 export const TRAINING_BUCKET = "training-materials";
 export const MAX_TRAINING_BYTES = 25 * 1024 * 1024;
+export const TRAINING_UNCLASSIFIED = "未分類";
+export const TRAINING_CATEGORIES = [
+  "總招訓練", "服事流程", "崇拜須知", "聖餐服事", "緊急應變", "參考資料",
+] as const;
+
+export function normalizeTrainingCategory(value: string) {
+  return value.trim() || TRAINING_UNCLASSIFIED;
+}
+
+// Existing custom categories can still be retained when editing a published item.
+export function trainingCategoryOptions(existing?: string): string[] {
+  const options: string[] = [...TRAINING_CATEGORIES];
+  const category = existing?.trim();
+  if (category && category !== TRAINING_UNCLASSIFIED && !options.includes(category)) options.push(category);
+  return options;
+}
 export const TRAINING_MIME_BY_EXTENSION: Record<string, string> = {
   pdf: "application/pdf",
   doc: "application/msword",

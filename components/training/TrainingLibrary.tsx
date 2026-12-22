@@ -6,7 +6,8 @@ import { useAuth } from "@/components/auth/AuthProvider";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
-  TRAINING_ACCEPT, TRAINING_BUCKET, recentTrainingMaterials, sortedTrainingVersions, trainingFileInfo,
+  TRAINING_ACCEPT, TRAINING_BUCKET, TRAINING_UNCLASSIFIED, normalizeTrainingCategory,
+  recentTrainingMaterials, sortedTrainingVersions, trainingCategoryOptions, trainingFileInfo,
   trainingFileLabel, trainingLink, trainingMatches, type TrainingMaterial, type TrainingVersion,
 } from "@/lib/training/materials";
 
@@ -83,7 +84,7 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
 
   function startEdit(material?: TrainingMaterial) {
     setEditing(material?.id ?? null);
-    setForm(material ? { title: material.title, category: material.category, trainingDate: material.training_date,
+    setForm(material ? { title: material.title, category: material.category === TRAINING_UNCLASSIFIED ? "" : material.category, trainingDate: material.training_date,
       description: material.description, pinned: material.pinned, source: "keep", link: "" } : emptyForm());
     setFile(null);
     setError("");
@@ -100,8 +101,8 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
     const supabase = getSupabaseBrowserClient();
     let uploadedPath: string | null = null;
     try {
-      const title = form.title.trim(), categoryValue = form.category.trim(), description = form.description.trim();
-      if (!title || !categoryValue || !form.trainingDate) throw new Error("請填寫名稱、分類及訓練日期。");
+      const title = form.title.trim(), categoryValue = normalizeTrainingCategory(form.category), description = form.description.trim();
+      if (!title || !form.trainingDate) throw new Error("請填寫名稱及訓練日期。");
       if (form.source === "keep" && editing) {
         const { error: updateError } = await supabase.from("training_materials")
           .update({ title, category: categoryValue, training_date: form.trainingDate, description, pinned: form.pinned,
@@ -247,8 +248,11 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
         <h2 className="text-lg font-black">{editing ? "編輯資料" : "新增訓練資料"}</h2>
         <label className="block text-sm font-bold">資料名稱<input className={inputClass} required maxLength={120} value={form.title} onChange={e => setField("title", e.target.value)} /></label>
         <div className={embedded ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
-          <label className="block text-sm font-bold">分類<input list="training-categories" className={inputClass} required maxLength={60} value={form.category} onChange={e => setField("category", e.target.value)} />
-            <datalist id="training-categories">{[...new Set(materials.map(m=>m.category))].map(c => <option key={c} value={c}/>)}</datalist>
+          <label className="block text-sm font-bold">分類（選填）
+            <select className={inputClass} value={form.category} onChange={e => setField("category", e.target.value)}>
+              <option value="">{TRAINING_UNCLASSIFIED}</option>
+              {trainingCategoryOptions(materials.find(m => m.id === editing)?.category).map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
           </label>
           <label className="block min-w-0 text-sm font-bold">訓練日期<input className={inputClass} type="date" required value={form.trainingDate} onChange={e => setField("trainingDate", e.target.value)} /></label>
         </div>
