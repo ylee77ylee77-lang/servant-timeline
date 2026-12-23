@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+test("Report page embeds the training library only for authorized leaders after check-in controls", () => {
+  const app = readFileSync("app/page.tsx", "utf8");
+  const start = app.indexOf("const renderCheckinView = () =>");
+  const end = app.indexOf("const renderStationView = () =>", start);
+  const checkin = app.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(checkin, /\{isCoordinator && <TrainingLibrary key=\{session\.user\.id\} embedded \/>\}/);
+  assert.ok(checkin.indexOf("進入今日共用流程") < checkin.indexOf("<TrainingLibrary"));
+  assert.doesNotMatch(checkin, /href=["']\/training["']/);
+  assert.match(checkin, /onClick=\{openCheckedInTimeline\}/);
+  assert.match(checkin, /onClick=\{rehearsal\.enter\}/);
+});
+
+test("Check-in stays compact and opens the file library in-place using a modal instead of a new route", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  const route = readFileSync("app/training/page.tsx", "utf8");
+  assert.match(component, /if \(!isCoordinator\) return embedded \? null/);
+  assert.match(component, /grid grid-cols-2 items-stretch/);
+  assert.match(component, /aria-haspopup="dialog" aria-expanded=\{expanded\}/);
+  assert.match(component, /dialog\.showModal\(\)/);
+  assert.match(component, /<dialog ref=\{dialogRef\}/);
+  assert.match(component, /\{expanded && <><div inert=\{!!preview\}>\{libraryContent\}/);
+  assert.match(component, /返回報到/);
+  assert.doesNotMatch(component, /recentTrainingMaterials|展開全部/);
+  assert.match(component, /服事公告（尚未啟用）/);
+  assert.match(route, /<TrainingLibrary \/>/);
+});
+
+test("Folder browser has a persistent detail/icon switch, search and year filters; archive and file actions stay gated", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  assert.match(component, /useState<TrainingViewMode>\("details"\)/);
+  assert.match(component, /session\.user\.id/);
+  assert.match(component, /localStorage\.getItem\(viewKey\)/);
+  assert.match(component, /localStorage\.setItem\(viewKey, mode\)/);
+  assert.match(component, /trainingFolders\(applicable\)/);
+  assert.match(component, /trainingBrowseMaterials\(materials, \{ scope, query, year, sort, archived: showArchived \}\)/);
+  assert.match(component, /aria-pressed=\{viewMode === mode\}/);
+  assert.match(component, /aria-label="依年份篩選"/);
+  assert.match(component, /aria-label="檔案排序"/);
+  assert.match(component, /openFile\(version, "download"\)/);
+  assert.match(component, /if \(!isAdmin \|\| busy\) return/);
+  assert.match(component, /\{isAdmin && <div className="flex flex-wrap gap-2 border-t/);
+  assert.match(component, /required=\{!file\} accept=\{TRAINING_ACCEPT\}/);
+  assert.match(component, /版本 \{latest\.version\}（最新版）/);
+});
+
+test("Publish and edit both use the optional native category dropdown and normalized category", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  assert.match(component, /分類（選填）\s*<select className=\{inputClass\} value=\{form\.category\}/);
+  assert.match(component, /<option value="">\{TRAINING_UNCLASSIFIED\}<\/option>/);
+  assert.match(component, /trainingCategoryOptions\(materials\.find\(m => m\.id === editing\)\?\.category\)/);
+  assert.doesNotMatch(component, /<select[^>]*required[^>]*value=\{form\.category\}/);
+  assert.match(component, /categoryValue = normalizeTrainingCategory\(form\.category\)/);
+  assert.match(component, /if \(!title \|\| !form\.trainingDate\)/);
+  assert.match(component, /\.update\(\{ title, category: categoryValue,/);
+  assert.match(component, /p_category: categoryValue,/);
+});
