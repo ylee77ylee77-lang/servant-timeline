@@ -34,9 +34,11 @@ import {
 import { BrowserQRCodeReader } from '@zxing/browser';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { MyServiceDashboard } from '@/components/service/MyServiceDashboard';
+import TrainingLibrary from '@/components/training/TrainingLibrary';
 import { LiveServiceStatusDashboard } from '@/components/service/LiveServiceStatusDashboard';
 import { AvatarSettingsCard } from '@/components/profile/AvatarSettingsCard';
 import { SystemAvatar } from '@/components/profile/SystemAvatar';
+import { MessageBoard } from '@/components/message-board/MessageBoard';
 import { PersonalPreferencesCards } from '@/components/profile/PersonalPreferencesCards';
 import { useBackgroundReminders } from '@/components/notification/useBackgroundReminders';
 import { isAppleMobile, restoreVibrationPreference, allowsLocalTaskVibration } from '@/lib/notifications/background-device-client';
@@ -5226,6 +5228,8 @@ export default function App() {
               </div>
             ) : null}
 
+        {isCoordinator && <TrainingLibrary key={session.user.id} embedded />}
+        <MessageBoard key={session.user.id} />
       </div>
     );
   };
