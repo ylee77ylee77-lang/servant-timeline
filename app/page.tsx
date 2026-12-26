@@ -5229,7 +5229,7 @@ export default function App() {
             ) : null}
 
         {isCoordinator && <TrainingLibrary key={session.user.id} embedded />}
-        <MessageBoard key={session.user.id} />
+        <MessageBoard key={`board:${session.user.id}`} />
       </div>
     );
   };
