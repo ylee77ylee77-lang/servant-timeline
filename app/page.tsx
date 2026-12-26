@@ -5227,7 +5227,7 @@ export default function App() {
               </div>
             ) : null}
 
-        <MessageBoard key={session.user.id} />
+        <MessageBoard key={`board:${session.user.id}`} />
       </div>
     );
   };
