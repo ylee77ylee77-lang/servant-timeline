@@ -90,7 +90,8 @@ test("Real thumbnails are lazy, authenticated, and limited to the grid rather th
   const library = readFileSync("components/training/TrainingLibrary.tsx","utf8");
   const thumbnail = readFileSync("components/training/TrainingImageThumbnail.tsx","utf8");
   assert.match(library, /mode: "icons", label: "縮圖"/);
-  assert.match(library, /viewMode === "icons" \? <TrainingImageThumbnail key=\{version.id\}/);
+  assert.match(library, /const icons = viewMode === "icons"/);
+  assert.match(library, /icons \? <TrainingImageThumbnail key=\{version.id\}/);
   assert.match(thumbnail, /new IntersectionObserver/);
   assert.match(thumbnail, /storage\.from\(TRAINING_BUCKET\)\.download\(path\)/);
   assert.match(thumbnail, /controller\.abort\(\)/);
