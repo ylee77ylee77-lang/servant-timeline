@@ -94,10 +94,10 @@ test("return-to-timeline integration reuses existing voice queue and never mutat
   assert.ok(cue.includes('checkinStatus === "not_checked_in"'));
   assert.ok(cue.includes('!showLiveTimeline'));
   assert.ok(cue.includes('isCurrentServiceVoiceClosed()'));
-  assert.ok(cue.includes('if (isLoading) return;'));
+  assert.ok(cue.includes('if (isLoading || formalReminderNodesLoading) return;'));
   assert.ok(cue.includes('voiceProcessingRef.current || voiceQueueRef.current.length > 0'));
   assert.ok(cue.includes('isNearFormalVoiceReminder('));
-  assert.ok(cue.includes('selectReturnCueTask(filteredNodes, now)'));
+  assert.ok(cue.includes('selectReturnCueTask(scopedFormalReminderNodes, now)'));
   assert.ok(cue.includes('const taskSpeech = buildReminderSpeechText('));
   assert.ok(cue.includes('getTaskCueDetailLevel(trigger, personalSettings.voiceDetailLevel), null, selected.kind'));
   assert.ok(cue.includes('const isFirstCheckinEntry = trigger === "checkin"'));

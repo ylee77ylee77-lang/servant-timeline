@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, Bell, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import TrainingImageThumbnail from "@/components/training/TrainingImageThumbnail";
 import { openTrainingPreviewWindow, closeBlankTrainingPreviewWindow, showTrainingPreviewWindow, retainTrainingPreviewUrl } from "@/lib/training/file-preview";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   TRAINING_ACCEPT, TRAINING_BUCKET, TRAINING_UNCLASSIFIED, normalizeTrainingCategory,
@@ -23,7 +23,7 @@ const emptyForm = () => ({
 });
 type EditForm = ReturnType<typeof emptyForm>;
 
-export default function TrainingLibrary({ embedded = false }: { embedded?: boolean }) {
+export default function TrainingLibrary({ embedded = false, announcementCard }: { embedded?: boolean; announcementCard?: ReactNode }) {
   const { isCoordinator, isAdmin, session } = useAuth();
   const [expanded, setExpanded] = useState(!embedded);
   const [materials, setMaterials] = useState<TrainingMaterial[]>([]);
@@ -454,10 +454,7 @@ export default function TrainingLibrary({ embedded = false }: { embedded?: boole
           <span className="text-xs text-[#64645F]">{loading ? "載入中…" : error && !totalPublished ? "點入查看" : totalPublished + " 份資料"}</span>
           <span className="mt-auto text-xs font-black text-[#007F80]">開啟檔案庫</span>
         </button>
-        <div className="flex min-w-0 flex-col gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 shadow-sm" aria-label="服事公告（尚未啟用）">
-          <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-black"><Bell aria-hidden="true" className="h-5 w-5 shrink-0 text-[#F25D6B]" />服事公告</h3>
-          <p className="text-xs leading-relaxed text-[#64645F]">尚未啟用</p>
-        </div>
+        {announcementCard}
       </div>
       <dialog ref={dialogRef} aria-labelledby="training-library-title" onCancel={event => { event.preventDefault(); if (preview) closePreview(); else closeLibrary(); }} onClose={() => setExpanded(false)}
         className="fixed inset-0 m-0 h-[100dvh] max-h-none w-full max-w-none overflow-y-auto overscroll-contain border-0 bg-[#FFF9F3] px-4 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))] text-[#1F2937]">
