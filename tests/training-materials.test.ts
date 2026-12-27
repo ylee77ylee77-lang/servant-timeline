@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference, trainingFileKind, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
+import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference, trainingFileKind, trainingFileOpenMode, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
 test("Excel and standard training files have explicit MIME and support uppercase extensions", () => {
   assert.equal(trainingFileInfo({ name: "總招.XLSX", size: 100 }).mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   assert.equal(trainingFileInfo({ name: "總招.xls", size: 100 }).mime, "application/vnd.ms-excel");
@@ -117,4 +117,15 @@ test("Optional training categories use the six requested choices and default to 
   const material = { title: "測試", category: normalizeTrainingCategory(""), description: "", training_date: "2026-12-22", training_material_versions: [] } as unknown as TrainingMaterial;
   assert.equal(trainingMatches(material, "", "未分類"), true);
   assert.equal(trainingMatches(material, "", "總招訓練"), false);
+});
+
+test("Primary file actions directly preview PDFs and images, download Office formats and validate video links", () => {
+  assert.equal(trainingFileOpenMode(version(1)), "preview");
+  assert.equal(trainingFileOpenMode({...version(1,"照片.jpg"), mime_type:"image/jpeg"}), "preview");
+  for (const mime_type of ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/msword","application/vnd.ms-powerpoint","text/csv",null]) {
+    assert.equal(trainingFileOpenMode({...version(1),mime_type}),"download");
+  }
+  assert.equal(trainingFileOpenMode({...version(1),storage_path:null,external_url:"https://example.com/video"}),"link");
+  assert.equal(trainingFileOpenMode({...version(1),storage_path:null,external_url:"javascript:alert(1)"}),null);
+  assert.equal(trainingFileOpenMode({...version(1),storage_path:null}),null);
 });

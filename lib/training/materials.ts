@@ -145,3 +145,10 @@ export function trainingFileKind(version: TrainingVersion | undefined) {
   if (version.mime_type?.startsWith("image/")) return "image";
   return "other";
 }
+
+/** The primary file action is direct; Office files use the device's download/open flow. */
+export function trainingFileOpenMode(version: TrainingVersion): "link" | "preview" | "download" | null {
+  if (version.external_url) return trainingLink(version.external_url) ? "link" : null;
+  if (!version.storage_path) return null;
+  return version.mime_type === "application/pdf" || version.mime_type?.startsWith("image/") ? "preview" : "download";
+}
