@@ -275,6 +275,7 @@ export function MessageBoard() {
         </form>}
         {!reviewMode && !reporting && (!thread || (!error && thread.visibility !== "hidden") || editing) && <form onSubmit={submit} className="shrink-0 border-t border-[#E6EAF0] bg-white px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
           <label htmlFor="board-composer" className="mb-2 block text-sm font-bold">{editing ? "編輯留言" : thread ? "留下回覆" : "留下留言"}</label>
+          <p className="mb-2 text-xs text-[#7A7A73]">留言可能送交外部 AI 進行內容審核，請勿填寫個人資料。</p>
           <textarea id="board-composer" rows={2} value={body} onChange={e => setBody(e.target.value)} className={inputClass + " resize-none"} placeholder="請以尊重的方式分享…" maxLength={1000} disabled={busy}/>
           <div className="mt-2 flex items-center gap-3">
             <span className="flex-1 text-xs text-[#7A7A73]">{Array.from(body).length}/500</span>
