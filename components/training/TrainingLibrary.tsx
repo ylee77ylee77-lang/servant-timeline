@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, LayoutGrid, List, Presentation, Video } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, ExternalLink, File, FileText, FileSpreadsheet, Folder, FolderOpen, Image, Info, LayoutGrid, List, Presentation, Video } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import TrainingImageThumbnail from "@/components/training/TrainingImageThumbnail";
 import { openTrainingPreviewWindow, closeBlankTrainingPreviewWindow, showTrainingPreviewWindow, retainTrainingPreviewUrl } from "@/lib/training/file-preview";
@@ -10,7 +10,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   TRAINING_ACCEPT, TRAINING_BUCKET, TRAINING_UNCLASSIFIED, normalizeTrainingCategory,
   sortedTrainingVersions, trainingCategoryOptions, trainingFileInfo, trainingFileKind,
-  trainingFileLabel, trainingLink, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference,
+  trainingFileLabel, trainingLink, trainingFileOpenMode, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference,
   type TrainingBrowseScope, type TrainingMaterial, type TrainingSort, type TrainingVersion, type TrainingViewMode,
 } from "@/lib/training/materials";
 
@@ -322,7 +322,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
   }
   function fileActions(version: TrainingVersion) {
     const link = version.external_url && trainingLink(version.external_url);
-    const previewable = version.mime_type === "application/pdf" || version.mime_type?.startsWith("image/");
+    const previewable = trainingFileOpenMode(version) === "preview";
     return <div className="flex flex-wrap gap-2 [&>button]:flex-1 [&>a]:w-full">
       {link ? <a className={buttonClass} href={link} target="_blank" rel="noopener noreferrer">開啟影片</a> : <>
         {previewable && <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "preview")}>查閱<ExternalLink aria-hidden="true" className="ml-1 h-3.5 w-3.5" /></button>}
@@ -432,13 +432,13 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
                 <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" />
               </button>)}
             </div>}
-            {rootFiles.length > 0 && <><h2 className="text-sm font-bold text-[#64645F]">檔案</h2>{renderBrowseControls()}<TrainingMaterialList items={rootFiles} viewMode={viewMode} busy={busy} onSelect={selectMaterial} onDownload={version => void openFile(version, "download")} /></>}
+            {rootFiles.length > 0 && <><h2 className="text-sm font-bold text-[#64645F]">檔案</h2>{renderBrowseControls()}<TrainingMaterialList items={rootFiles} viewMode={viewMode} busy={busy} isAdmin={isAdmin} onInfo={selectMaterial} onOpen={(version, mode) => void openFile(version, mode)} /></>}
             {!folders.length && !rootFiles.length && <p className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">尚無資料。</p>}
           </> : <>
             <p className="text-sm font-medium text-[#64645F]">{visible.length} 份資料</p>
             {renderBrowseControls()}
             {!visible.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">{query.trim() || year ? "沒有符合的資料。" : "尚無資料。"}</div> :
-              <TrainingMaterialList items={visible} viewMode={viewMode} busy={busy} onSelect={selectMaterial} onDownload={version => void openFile(version, "download")} />}
+              <TrainingMaterialList items={visible} viewMode={viewMode} busy={busy} isAdmin={isAdmin} onInfo={selectMaterial} onOpen={(version, mode) => void openFile(version, mode)} />}
           </>}
       </>}
       {selected && (() => {
@@ -456,7 +456,6 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
             {latest && <div className="rounded-xl bg-[#F3EEFF]/50 p-3">
               <p className="break-all text-sm font-bold text-[#785AA5]">{trainingFileLabel(latest)} · 版本 {latest.version}（最新版）</p>
               {latest.original_filename && <p className="my-1 break-all text-xs text-[#64645F]">{latest.original_filename}</p>}
-              <div className="mt-2">{fileActions(latest)}</div>
             </div>}
             {versions.length > 1 && <button className="min-h-11 text-sm font-bold text-[#785AA5]" type="button" aria-expanded={historyId === material.id} onClick={() => setHistoryId(historyId === material.id ? null : material.id)}>
               {historyId === material.id ? "收起歷史版本" : "查看歷史版本（" + (versions.length - 1) + "）"}
@@ -512,32 +511,44 @@ function FileKindIcon({ version, large }: { version?: TrainingVersion; large: bo
   return <Icon aria-hidden="true" className={color + (large ? " h-12 w-12 shrink-0" : " h-8 w-8 shrink-0")} />;
 }
 
-function TrainingMaterialList({ items, viewMode, busy, onSelect, onDownload }: {
+function TrainingMaterialList({ items, viewMode, busy, isAdmin, onInfo, onOpen }: {
   items: TrainingMaterial[];
   viewMode: TrainingViewMode;
   busy: boolean;
-  onSelect: (id: string) => void;
-  onDownload: (version: TrainingVersion) => void;
+  isAdmin: boolean;
+  onInfo: (id: string) => void;
+  onOpen: (version: TrainingVersion, mode: "preview" | "download") => void;
 }) {
-    return <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
-                {items.map(material => {
-                  const version = sortedTrainingVersions(material.training_material_versions)[0];
-                  const link = version.external_url && trainingLink(version.external_url);
-                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
-                    <button type="button" onClick={() => onSelect(material.id)} aria-label={"查看：" + material.title}
-                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
-                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
-                        <FileKindIcon version={version} large={false} />}
-                      <span className="min-w-0 max-w-full space-y-1">
-                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
-                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
-                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
-                      </span>
-                    </button>
-                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
-                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => onDownload(version)} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
-                  </div>;
-                })}
-              </div>;
-  }
-
+  const icons = viewMode === "icons";
+  return <div className={icons ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={icons ? "縮圖檢視" : "詳細資訊檢視"}>
+    {items.map(material => {
+      const version = sortedTrainingVersions(material.training_material_versions)[0];
+      if (!version) return null;
+      const mode = trainingFileOpenMode(version);
+      const link = mode === "link" && version.external_url ? trainingLink(version.external_url) : null;
+      const showInfo = isAdmin || material.training_material_versions.length > 1 || !!material.description;
+      const canDownload = !!version.storage_path && !version.external_url;
+      const actionLabel = (mode === "download" ? "下載並開啟：" : mode === "link" ? "開啟影片：" : "查閱：") + material.title;
+      const mainClass = icons ? "flex min-h-[132px] w-full min-w-0 flex-1 flex-col items-center justify-start gap-2 rounded-t-[20px] p-3 text-center disabled:opacity-50" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-50";
+      const content = <>
+        {icons ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
+          <FileKindIcon version={version} large={false} />}
+        <span className="min-w-0 max-w-full space-y-1">
+          <span className={"block break-words font-bold " + (icons ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
+          <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
+          {!icons && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
+        </span>
+      </>;
+      return <div key={material.id} className={icons ? "flex min-w-0 flex-col rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
+        {link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={actionLabel} className={mainClass}>{content}</a> :
+          <button type="button" disabled={busy || mode === null} onClick={() => {
+            if (mode === "preview" || mode === "download") onOpen(version, mode);
+          }} aria-label={actionLabel} className={mainClass}>{content}</button>}
+        {(canDownload || showInfo) && <div className={icons ? "flex items-center justify-end gap-1 border-t border-[#E6EAF0] px-2 py-1" : "flex shrink-0 items-center gap-1"}>
+          {canDownload && <button type="button" disabled={busy} aria-label={"下載：" + material.title} onClick={() => onOpen(version, "download")} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>}
+          {showInfo && <button type="button" disabled={busy} aria-label={"檔案資訊：" + material.title} onClick={() => onInfo(material.id)} className={buttonClass + " w-11 shrink-0 px-0"}><Info aria-hidden="true" className="h-4 w-4" /></button>}
+        </div>}
+      </div>;
+    })}
+  </div>;
+}

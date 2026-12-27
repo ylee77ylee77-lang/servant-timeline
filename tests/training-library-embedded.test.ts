@@ -78,3 +78,18 @@ test("Folder administration is admin-only, root files remain reachable, and virt
   assert.match(component, /<TrainingMaterialList items=\{rootFiles\}/);
   assert.doesNotMatch(component, /全部檔案|重要資料/);
 });
+
+test("File rows directly open the newest file or link and download in both views; info is a separate optional action", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  const list = component.slice(component.indexOf("function TrainingMaterialList("));
+  assert.match(list, /sortedTrainingVersions\(material\.training_material_versions\)\[0\]/);
+  assert.match(list, /trainingFileOpenMode\(version\)/);
+  assert.match(list, /href=\{link\} target="_blank" rel="noopener noreferrer"/);
+  assert.match(list, /if \(mode === "preview" \|\| mode === "download"\) onOpen\(version, mode\)/);
+  assert.match(list, /aria-label=\{"下載：" \+ material\.title\} onClick=\{\(\) => onOpen\(version, "download"\)\}/);
+  assert.match(list, /const showInfo = isAdmin \|\| material\.training_material_versions\.length > 1 \|\| !!material\.description/);
+  assert.match(list, /aria-label=\{"檔案資訊：" \+ material\.title\} onClick=\{\(\) => onInfo\(material\.id\)\}/);
+  assert.doesNotMatch(list, /onSelect\(material\.id\)/);
+  assert.doesNotMatch(component, /fileActions\(latest\)/);
+  assert.match(component, /onOpen=\{\(version, mode\) => void openFile\(version, mode\)\}/);
+});
