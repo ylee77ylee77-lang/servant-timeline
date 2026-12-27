@@ -59,3 +59,10 @@ test("the banner keeps fixed controls and animates the two title rows upward, wi
   assert.match(css,/to\s*\{\s*transform: translateY\(-100%\);\s*\}/);
   assert.ok(css.includes("prefers-reduced-motion: reduce"));
 });
+
+test("Announcement panel has a compact two-line viewport and touch-friendly minimum", () => {
+  const source = readFileSync("components/announcements/ServiceAnnouncements.tsx","utf8");
+  const css = readFileSync("components/announcements/ServiceAnnouncementBanner.module.css","utf8");
+  assert.ok(source.includes("min-h-[50px]"));
+  assert.ok(css.includes("38px"));
+});

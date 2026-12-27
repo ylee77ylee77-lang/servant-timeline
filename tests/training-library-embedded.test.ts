@@ -42,7 +42,7 @@ test("Folder browser has a persistent detail/icon switch, search and year filter
   assert.match(component, /session\.user\.id/);
   assert.match(component, /localStorage\.getItem\(viewKey\)/);
   assert.match(component, /localStorage\.setItem\(viewKey, mode\)/);
-  assert.match(component, /trainingFolders\(applicable\)/);
+  assert.match(component, /trainingFolders\(applicable, folderNames, isAdmin\)/);
   assert.match(component, /分類資料夾/);
   assert.match(component, /min-h-14 w-full min-w-0 items-center gap-3/);
   assert.match(component, /label: "清單"/);
@@ -61,10 +61,20 @@ test("Publish and edit both use the optional native category dropdown and normal
   const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
   assert.match(component, /分類（選填）\s*<select className=\{inputClass\} value=\{form\.category\}/);
   assert.match(component, /<option value="">\{TRAINING_UNCLASSIFIED\}<\/option>/);
-  assert.match(component, /trainingCategoryOptions\(materials\.find\(m => m\.id === editing\)\?\.category\)/);
+  assert.match(component, /trainingCategoryOptions\(materials\.find\(m => m\.id === editing\)\?\.category, folderNames\)/);
   assert.doesNotMatch(component, /<select[^>]*required[^>]*value=\{form\.category\}/);
   assert.match(component, /categoryValue = normalizeTrainingCategory\(form\.category\)/);
   assert.match(component, /if \(!title \|\| !form\.trainingDate\)/);
   assert.match(component, /\.update\(\{ title, category: categoryValue,/);
   assert.match(component, /p_category: categoryValue,/);
+});
+
+test("Folder administration is admin-only, root files remain reachable, and virtual folders are absent", () => {
+  const component = readFileSync("components/training/TrainingLibrary.tsx", "utf8");
+  assert.match(component, /db\.from\("training_folders"\)\.select\("name"\)/);
+  assert.match(component, /if \(!isAdmin \|\| !folderEditor \|\| busy/);
+  assert.match(component, /新增資料夾/);
+  assert.match(component, /重新命名資料夾/);
+  assert.match(component, /renderMaterialList\(rootFiles\)/);
+  assert.doesNotMatch(component, /全部檔案|重要資料/);
 });

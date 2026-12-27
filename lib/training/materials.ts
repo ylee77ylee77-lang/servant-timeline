@@ -9,9 +9,19 @@ export function normalizeTrainingCategory(value: string) {
   return value.trim() || TRAINING_UNCLASSIFIED;
 }
 
-// Existing custom categories can still be retained when editing a published item.
-export function trainingCategoryOptions(existing?: string): string[] {
-  const options: string[] = [...TRAINING_CATEGORIES];
+const RESERVED_FOLDER_NAMES = new Set([TRAINING_UNCLASSIFIED, "全部檔案", "重要資料"]);
+
+export function trainingFolderName(value: string) {
+  const name = value.trim();
+  if (!name || Array.from(name).length > 60 || RESERVED_FOLDER_NAMES.has(name)) {
+    throw new Error("請輸入 1–60 字且不與系統保留名稱重複的資料夾名稱。");
+  }
+  return name;
+}
+
+// The catalog comes from Supabase. Do not reintroduce renamed presets.
+export function trainingCategoryOptions(existing?: string, catalog: readonly string[] = TRAINING_CATEGORIES): string[] {
+  const options = [...new Set(catalog)].filter(name => name !== TRAINING_UNCLASSIFIED);
   const category = existing?.trim();
   if (category && category !== TRAINING_UNCLASSIFIED && !options.includes(category)) options.push(category);
   return options;
@@ -85,20 +95,17 @@ export function trainingViewPreference(value: string | null): TrainingViewMode {
   return value === "icons" ? "icons" : "details";
 }
 
-// These are virtual folders, not storage paths. Keep empty preset folders and
-// preserve any legacy categories without changing existing records or files.
-export function trainingFolders(materials: TrainingMaterial[]) {
+// Read the role-scoped catalog; unclassified files remain at the library root.
+export function trainingFolders(materials: TrainingMaterial[], catalog: readonly string[], includeEmpty: boolean) {
   const counts = new Map<string, number>();
   for (const material of materials) {
+    if (material.training_material_versions.length === 0) continue;
     const category = normalizeTrainingCategory(material.category);
     counts.set(category, (counts.get(category) ?? 0) + 1);
   }
-  const presets: string[] = [...TRAINING_CATEGORIES];
-  const legacy = [...counts.keys()].filter(c => !presets.includes(c) && c !== TRAINING_UNCLASSIFIED)
-    .sort((a, b) => a.localeCompare(b, "zh-TW"));
-  return [...presets, ...legacy, TRAINING_UNCLASSIFIED].map(category => ({
-    category, count: counts.get(category) ?? 0,
-  }));
+  return [...new Set(catalog)].filter(category => category !== TRAINING_UNCLASSIFIED)
+    .map(category => ({ category, count: counts.get(category) ?? 0 }))
+    .filter(folder => includeEmpty || folder.count > 0);
 }
 
 export function trainingYears(materials: TrainingMaterial[]) {

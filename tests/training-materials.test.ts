@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, trainingBrowseMaterials, trainingFolders, trainingYears, trainingViewPreference, trainingFileKind, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
+import { MAX_TRAINING_BYTES, trainingFileInfo, trainingLink, sortedTrainingVersions, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference, trainingFileKind, normalizeTrainingCategory, trainingCategoryOptions, trainingMatches, type TrainingMaterial, type TrainingVersion } from "../lib/training/materials.ts";
 test("Excel and standard training files have explicit MIME and support uppercase extensions", () => {
   assert.equal(trainingFileInfo({ name: "總招.XLSX", size: 100 }).mime, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   assert.equal(trainingFileInfo({ name: "總招.xls", size: 100 }).mime, "application/vnd.ms-excel");
@@ -38,22 +38,30 @@ const browseOptions = {
   scope: { kind: "all" } as const, query: "", year: "", sort: "updated" as const, archived: false,
 };
 
-test("Folders include all seven choices, empty folders and legacy categories without rewriting existing records", () => {
+test("Admin sees empty named folders; coordinators see populated folders only; root files have no folder", () => {
+  const catalog = ["總招訓練", "服事流程", "崇拜須知", "既有自訂分類", "未分類", "尚未發布"];
   const docs = [
     doc("a", "總招訓練", "2026-12-20"),
     doc("b", " ", "2025-12-20"),
     doc("c", "既有自訂分類", "2026-01-01"),
     doc("d", "總招訓練", "2026-11-20"),
+    doc("e", "尚未發布", "2026-12-20", {versions: []}),
   ];
-  assert.deepEqual(trainingFolders(docs), [
+  assert.deepEqual(trainingFolders(docs,catalog,true), [
     {category: "總招訓練", count: 2}, {category: "服事流程", count: 0},
-    {category: "崇拜須知", count: 0}, {category: "聖餐服事", count: 0},
-    {category: "緊急應變", count: 0}, {category: "參考資料", count: 0},
-    {category: "既有自訂分類", count: 1}, {category: "未分類", count: 1},
+    {category: "崇拜須知", count: 0}, {category: "既有自訂分類", count: 1},
+    {category: "尚未發布", count: 0},
   ]);
-  assert.equal(docs[1].category, " ");
-  assert.deepEqual(trainingYears(docs), ["2026", "2025"]);
-  assert.equal(trainingFolders([]).length, 7);
+  assert.deepEqual(trainingFolders(docs,catalog,false), [
+    {category: "總招訓練", count: 2}, {category: "既有自訂分類", count: 1},
+  ]);
+  assert.equal(trainingFolders([],catalog,true).length,5);
+  assert.equal(trainingFolders([],catalog,false).length,0);
+  assert.equal(docs[1].category," ");
+  assert.deepEqual(trainingYears(docs),["2026","2025"]);
+  assert.deepEqual(trainingCategoryOptions(undefined,["已重新命名","未分類"]),["已重新命名"]);
+  assert.equal(trainingFolderName(" 新資料夾 "),"新資料夾");
+  for (const name of [""," ","未分類","全部檔案","重要資料","字".repeat(61)]) assert.throws(()=>trainingFolderName(name));
 });
 
 test("File browser excludes archived or unpublished materials and sorts by latest update with pinned first", () => {

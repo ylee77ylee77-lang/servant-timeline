@@ -44,22 +44,22 @@ export function ServiceAnnouncementBanner({ board }: { board: AnnouncementBoard 
   const item = frame && board.important[frame.current];
   const previous = frame && frame.previous !== null ? board.important[frame.previous] : null;
   return <>
-    {frame && item && !board.error && <div className="mb-3 min-w-0 rounded-2xl border-2 border-[#F25D6B] bg-[#B33F50] px-3 py-1 text-white shadow-md">
+    {frame && item && !board.error && <div className="mb-3 min-w-0 rounded-xl border border-[#F25D6B] bg-[#B33F50] text-white shadow-sm">
       <button type="button" onClick={() => setReadId(item.id)}
         onFocus={event => setKeyboardFocused(event.currentTarget.matches(":focus-visible"))} onBlur={() => setKeyboardFocused(false)}
-        className="flex min-h-[52px] w-full min-w-0 items-center gap-3 rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label={"重要公告 " + (frame.current + 1) + "／" + count + "：" + item.title + "，查閱完整公告"}>
-        <Bell className="h-7 w-7 shrink-0" aria-hidden="true"/>
+        className="flex min-h-[50px] w-full min-w-0 flex-col justify-center rounded-xl px-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label={"重要公告 " + (frame.current + 1) + "／" + count + "：" + item.title + "，查閱完整公告"}>
+        <span className="flex w-full min-w-0 items-center gap-2"><Bell className="h-5 w-5 shrink-0" aria-hidden="true"/>
         <span className={`min-w-0 flex-1 ${bannerStyles.viewport}`} aria-hidden="true">
           <span key={index} className={`${bannerStyles.track} ${previous ? bannerStyles.slide : ""}`}>
-            {previous && <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-base font-black leading-5">{previous.title}</span></span>}
-            <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-base font-black leading-5">{item.title}</span></span>
+            {previous && <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-sm font-black leading-[17px]">{previous.title}</span></span>}
+            <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-sm font-black leading-[17px]">{item.title}</span></span>
           </span>
         </span>
-        <ChevronRight className="h-5 w-5 shrink-0" aria-hidden="true"/>
+        <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true"/></span>
+      <span className="flex min-h-2.5 w-full flex-wrap items-center justify-center gap-1.5 pb-0.5" aria-hidden="true">
+        {board.important.map((notice, i) => <span key={notice.id} className={"h-1 rounded-full transition-[width,background-color] motion-reduce:transition-none " + (i === frame.current ? "w-3 bg-white" : "w-1 bg-white/45")} />)}
+      </span>
       </button>
-      <div className="flex min-h-4 flex-wrap items-center justify-center gap-1.5 pb-1" aria-hidden="true">
-        {board.important.map((notice, i) => <span key={notice.id} className={"h-1.5 rounded-full transition-[width,background-color] motion-reduce:transition-none " + (i === frame.current ? "w-4 bg-white" : "w-1.5 bg-white/45")} />)}
-      </div>
     </div>}
     <dialog ref={readDialog} aria-label="公告內容" onClose={() => setReadId(null)} onCancel={event => { event.preventDefault(); readDialog.current?.close(); }}
       className="fixed inset-0 m-0 h-[100dvh] max-h-none w-full max-w-none overflow-y-auto overscroll-contain border-0 bg-[#FFF9F3] px-4 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))] text-[#1F2937]">
