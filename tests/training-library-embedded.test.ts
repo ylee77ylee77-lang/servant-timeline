@@ -8,7 +8,7 @@ test("Report page embeds the training library only for authorized leaders after 
   const end = app.indexOf("const renderStationView = () =>", start);
   const checkin = app.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.match(checkin, /\{isCoordinator && <TrainingLibrary key=\{session\.user\.id\} embedded announcementCard=\{<ServiceAnnouncementCard board=\{announcementBoard\} \/>\} \/>\}/);
+  assert.match(checkin, /\{isCoordinator && <TrainingLibrary key=\{session\.user\.id\} embedded announcementCard=\{isAdmin \? <ServiceAnnouncementCard board=\{announcementBoard\} \/> : undefined\} \/>\}/);
   assert.ok(checkin.indexOf("進入今日共用流程") < checkin.indexOf("<TrainingLibrary"));
   assert.doesNotMatch(checkin, /href=["']\/training["']/);
   assert.match(checkin, /onClick=\{openCheckedInTimeline\}/);
@@ -24,7 +24,12 @@ test("Check-in stays compact and opens the file library in-place using a modal i
   assert.match(component, /dialog\.showModal\(\)/);
   assert.match(component, /<dialog ref=\{dialogRef\}/);
   assert.match(component, /\{expanded && <><div inert=\{!!preview\}>\{libraryContent\}/);
-  assert.match(component, /返回報到/);
+  assert.doesNotMatch(component, /返回報到|訓練資料庫|訓練資料/);
+  assert.match(component, /資料庫<ChevronRight/);
+  assert.match(component, /onClick=\{goBack\}/);
+  assert.match(component, /else if \(selected\) returnToList\(\)/);
+  assert.match(component, /else if \(!showFolders\) openScope/);
+  assert.match(component, /announcementCard \? "grid grid-cols-2 items-stretch gap-2\.5" : "grid grid-cols-1"/);
   assert.doesNotMatch(component, /recentTrainingMaterials|展開全部/);
   assert.match(component, /\{announcementCard\}/);
   assert.doesNotMatch(component, /尚未啟用/);
@@ -38,6 +43,9 @@ test("Folder browser has a persistent detail/icon switch, search and year filter
   assert.match(component, /localStorage\.getItem\(viewKey\)/);
   assert.match(component, /localStorage\.setItem\(viewKey, mode\)/);
   assert.match(component, /trainingFolders\(applicable\)/);
+  assert.match(component, /分類資料夾/);
+  assert.match(component, /min-h-14 w-full min-w-0 items-center gap-3/);
+  assert.match(component, /label: "清單"/);
   assert.match(component, /trainingBrowseMaterials\(materials, \{ scope, query, year, sort, archived: showArchived \}\)/);
   assert.match(component, /aria-pressed=\{viewMode === mode\}/);
   assert.match(component, /aria-label="依年份篩選"/);

@@ -21,7 +21,10 @@ test("announcements mount one shared role-gated feed for card and header, pollin
   const feed = readFileSync("components/announcements/useServiceAnnouncements.ts","utf8");
   assert.equal(app.split("useServiceAnnouncements(isCoordinator, session.user.id)").length,2);
   assert.ok(app.includes("{isCoordinator && <ServiceAnnouncementBanner board={announcementBoard} />}"));
-  assert.ok(app.includes("{isCoordinator && <ServiceAnnouncementDialog"));
+  assert.ok(app.includes("{isAdmin && <ServiceAnnouncementDialog"));
+  assert.ok(app.includes("announcementCard={isAdmin ? <ServiceAnnouncementCard"));
+  assert.ok(app.includes('activeTab !== "checkin" || rehearsalMode || !!fetchError'));
+  assert.doesNotMatch(app.slice(app.indexOf("const renderCheckinView"),app.indexOf("const renderStationView")), />報到<\/h2>/);
   assert.ok(feed.includes("controller.abort()"));
   assert.ok(feed.includes("document.visibilityState"));
   assert.ok(feed.includes("rows: (data ?? [])"));
@@ -41,8 +44,14 @@ test("the banner keeps fixed controls and animates the two title rows upward, wi
   const source = readFileSync("components/announcements/ServiceAnnouncements.tsx","utf8");
   const css = readFileSync("components/announcements/ServiceAnnouncementBanner.module.css","utf8");
   assert.ok(source.includes("key={index}"));
-  assert.ok(source.includes("frame.previous === null"));
-  assert.ok(source.includes("count < 2 || paused"));
+  assert.ok(source.includes("frame.previous !== null"));
+  assert.ok(source.includes("count < 2 || reading || keyboardFocused"));
+  assert.ok(source.includes("i === frame.current"));
+  assert.ok(source.includes("setReadId(item.id)"));
+  assert.ok(source.includes("board.important.map"));
+  assert.doesNotMatch(source.slice(source.indexOf("export function ServiceAnnouncementBanner"),source.indexOf("export function ServiceAnnouncementDialog")), /暫停輪播|繼續輪播|>重要公告<|onClick=\{board\.open\}/);
+  assert.ok(source.includes("if (!isAdmin) return null"));
+  assert.ok(source.includes("onClick={() => selectNotice(item.id)}"));
   assert.ok(source.includes('document.visibilityState === "visible"'));
   assert.ok(source.includes("line-clamp-2"));
   assert.ok(source.includes("bg-[#B33F50]"));

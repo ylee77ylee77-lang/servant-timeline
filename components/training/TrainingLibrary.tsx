@@ -116,7 +116,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
       setMaterials((data || []) as TrainingMaterial[]);
     } catch {
       setMaterials([]);
-      setError("無法載入訓練資料，請稍後重試。");
+      setError("無法載入資料，請稍後重試。");
     } finally {
       setLoading(false);
     }
@@ -210,7 +210,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
       setFile(null);
       setShowArchived(false);
       openScope({ kind: "category", category: categoryValue });
-      setMessage(editing ? "資料已更新。" : "訓練資料已發布。");
+      setMessage(editing ? "資料已更新。" : "資料已發布。");
       await load();
     } catch (e) {
       if (uploadedPath) {
@@ -269,7 +269,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
       } else {
         const anchor = document.createElement("a");
         anchor.href = url;
-        anchor.download = version.original_filename || "訓練資料";
+        anchor.download = version.original_filename || "資料";
         (dialogRef.current?.open ? dialogRef.current : document.body).append(anchor);
         anchor.click();
         anchor.remove();
@@ -283,7 +283,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
   function fileActions(version: TrainingVersion) {
     const link = version.external_url && trainingLink(version.external_url);
     const previewable = version.mime_type === "application/pdf" || version.mime_type?.startsWith("image/");
-    return <div className="flex flex-wrap gap-2">
+    return <div className="flex flex-wrap gap-2 [&>button]:flex-1 [&>a]:w-full">
       {link ? <a className={buttonClass} href={link} target="_blank" rel="noopener noreferrer">開啟影片</a> : <>
         {previewable && <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "preview")}>查閱<ExternalLink aria-hidden="true" className="ml-1 h-3.5 w-3.5" /></button>}
         <button type="button" className={buttonClass} disabled={busy} onClick={() => void openFile(version, "download")}>下載</button>
@@ -292,7 +292,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
   }
 
   if (!isCoordinator) return embedded ? null : <div className="p-6 pt-16 text-center">
-    <p className="mb-4 font-bold text-[#F25D6B]">你沒有訓練資料查閱權限。</p><Link href="/" className={buttonClass}>返回主畫面</Link>
+    <p className="mb-4 font-bold text-[#F25D6B]">你沒有資料查閱權限。</p><Link href="/" className={buttonClass}>返回</Link>
   </div>;
   const applicable = materials.filter(m => m.archived === showArchived && m.training_material_versions.length > 0);
   const folders = trainingFolders(applicable);
@@ -302,24 +302,31 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
   const showFolders = scope.kind === "folders" && !query.trim() && !year;
   const scopeTitle = scope.kind === "category" ? scope.category : scope.kind === "important" ? "重要資料" : "全部檔案";
   const totalPublished = materials.filter(m => !m.archived && m.training_material_versions.length > 0).length;
+  const atRoot = !formOpen && !selected && showFolders;
+  const pageTitle = formOpen ? (editing ? "編輯資料" : "新增資料") : selected ? "檔案資訊" : showFolders ? "資料庫" : scopeTitle;
+  function goBack() {
+    if (busy) return;
+    if (formOpen) setFormOpen(false);
+    else if (selected) returnToList();
+    else if (!showFolders) openScope({ kind: "folders" });
+    else closeLibrary();
+  }
   const setField = <K extends keyof EditForm>(key: K, value: EditForm[K]) => setForm(prev => ({ ...prev, [key]: value }));
 
-  const libraryContent = <div className="mx-auto min-w-0 max-w-3xl space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      {embedded ? <button type="button" className={buttonClass} disabled={busy} onClick={closeLibrary}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回報到</button> :
-        <Link href="/" className={buttonClass}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回主畫面</Link>}
-      {isAdmin && !formOpen && !showArchived && <button className={primaryClass} type="button" onClick={() => startEdit()}>＋ 新增資料</button>}
+  const libraryContent = <div className="mx-auto min-w-0 max-w-3xl space-y-3">
+    <div className="sticky top-[env(safe-area-inset-top)] z-10 -mx-4 flex min-h-14 items-center gap-2 border-b border-[#E6EAF0] bg-[#FFF9F3] px-4 py-2">
+      {embedded || !atRoot ? <button ref={detailBackRef} type="button" className={buttonClass + " shrink-0"} disabled={busy} onClick={goBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回</button> :
+        <Link href="/" className={buttonClass + " shrink-0"}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回</Link>}
+      <h1 id="training-library-title" className="min-w-0 flex-1 truncate text-lg font-black">{pageTitle}</h1>
+      {isAdmin && !formOpen && !selected && !showArchived && <button className={primaryClass + " shrink-0"} type="button" onClick={() => startEdit()}>＋ 新增</button>}
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h1 id="training-library-title" className="text-2xl font-black">訓練資料庫</h1>
-      {isAdmin && !formOpen && <button type="button" className="min-h-11 text-sm font-bold text-[#785AA5]" disabled={busy} onClick={() => { setShowArchived(v => !v); openScope({ kind: "folders" }); }}>
-        {showArchived ? "返回發布中資料" : "查看已下架資料"}
-      </button>}
-    </div>
+    {isAdmin && atRoot && <div role="group" aria-label="資料狀態" className="grid grid-cols-2 rounded-xl border border-[#E6EAF0] bg-white p-1">
+      {([{ archived: false, label: "已發布" }, { archived: true, label: "已下架" }] as const).map(({archived, label}) => <button key={label} type="button" aria-pressed={showArchived === archived} disabled={busy} onClick={() => { setShowArchived(archived); openScope({ kind: "folders" }); }} className={"min-h-11 rounded-lg text-sm font-bold " + (showArchived === archived ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}>{label}</button>)}
+    </div>}
     {error && <div role="alert" className="rounded-xl bg-[#FFF2F4] p-3 text-sm font-bold text-[#B72C42]">{error}</div>}
     {message && <div role="status" className="rounded-xl bg-[#E7F8F7] p-3 text-sm font-bold text-[#007F80]">{message}</div>}
-      {isAdmin && formOpen && <form ref={editorRef} onSubmit={submit} className="scroll-mt-40 space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
-        <h2 className="text-lg font-black">{editing ? "編輯資料" : "新增訓練資料"}</h2>
+      {isAdmin && formOpen && <form ref={editorRef} onSubmit={submit} className="scroll-mt-20 space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
+
         <label className="block text-sm font-bold">資料名稱<input className={inputClass} required maxLength={120} value={form.title} onChange={e => setField("title", e.target.value)} /></label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm font-bold">分類（選填）
@@ -348,36 +355,32 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
     {!formOpen && <>
       {showArchived && <p className="rounded-xl bg-[#F3EEFF] p-3 text-sm font-bold text-[#785AA5]">已下架資料（僅管理員可見）</p>}
       {!selected && <>
-        <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-2">
-          <input aria-label="搜尋訓練資料" type="search" className={inputClass} placeholder="搜尋檔案" value={query} onChange={e => setQuery(e.target.value)} />
-          <select aria-label="依年份篩選" className={inputClass} value={year} onChange={e => setYear(e.target.value)}>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <input aria-label="搜尋資料" type="search" className={inputClass} placeholder="搜尋檔案" value={query} onChange={e => setQuery(e.target.value)} />
+          <select aria-label="依年份篩選" className={inputClass + " sm:max-w-36"} value={year} onChange={e => setYear(e.target.value)}>
             <option value="">所有年份</option>{years.map(y => <option key={y} value={y}>{y} 年</option>)}
           </select>
         </div>
         {loading ? <p role="status" className="py-8 text-center text-sm text-[#64645F]">正在載入資料…</p> :
           error && !applicable.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-5 text-center"><button className={buttonClass} type="button" onClick={() => void load()}>重新載入</button></div> :
           showFolders ? <>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" className={buttonClass + " gap-2"} onClick={() => openScope({ kind: "all" })}>全部檔案 <span className="text-xs text-[#64645F]">{applicable.length}</span></button>
-              <button type="button" className={buttonClass + " gap-2"} onClick={() => openScope({ kind: "important" })}>重要資料 <span className="text-xs text-[#64645F]">{applicable.filter(m => m.pinned).length}</span></button>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" aria-label="分類資料夾">
+            <div className="divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white" aria-label="分類資料夾">
+              <button type="button" className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left" onClick={() => openScope({ kind: "all" })}><FolderOpen aria-hidden="true" className="h-6 w-6 shrink-0 text-[#007F80]" /><span className="min-w-0 flex-1 font-bold">全部檔案</span><span className="text-sm text-[#64645F]">{applicable.length}</span><ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" /></button>
+              <button type="button" className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left" onClick={() => openScope({ kind: "important" })}><Folder aria-hidden="true" className="h-6 w-6 shrink-0 text-[#785AA5]" /><span className="min-w-0 flex-1 font-bold">重要資料</span><span className="text-sm text-[#64645F]">{applicable.filter(m => m.pinned).length}</span><ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" /></button>
               {folders.map(folder => <button key={folder.category} type="button" onClick={() => openScope({ kind: "category", category: folder.category })}
-                className="flex min-h-[100px] min-w-0 flex-col items-start gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 text-left shadow-sm transition-colors hover:border-[#00B8B8] focus-visible:outline-[#007F80]">
-                <Folder aria-hidden="true" className="h-8 w-8 shrink-0 fill-[#00B8B8]/10 text-[#008C8C]" />
-                <span className="w-full break-words text-sm font-black">{folder.category}</span>
-                <span className="text-xs text-[#64645F]">{folder.count} 份資料</span>
+                className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left">
+                <Folder aria-hidden="true" className="h-6 w-6 shrink-0 fill-[#00B8B8]/10 text-[#008C8C]" />
+                <span className="min-w-0 flex-1 break-words font-bold">{folder.category}</span>
+                <span className="shrink-0 text-sm text-[#64645F]">{folder.count}</span>
+                <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" />
               </button>)}
             </div>
           </> : <>
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={buttonClass + " gap-1"} onClick={() => openScope({ kind: "folders" })}><ArrowLeft aria-hidden="true" className="h-4 w-4" />分類資料夾</button>
-              <h2 className="min-w-0 flex-1 break-words text-base font-black">{scopeTitle} <span className="text-xs font-medium text-[#64645F]">（{visible.length}）</span></h2>
-            </div>
+            <p className="text-sm font-medium text-[#64645F]">{visible.length} 份資料</p>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div role="group" aria-label="檔案檢視模式" className="inline-flex min-w-0 rounded-xl border border-[#D9DEE7] bg-white p-1">
-                {([{ mode: "icons", label: "縮圖", Icon: LayoutGrid }, { mode: "details", label: "詳細資訊", Icon: List }] as const).map(({ mode, label, Icon }) =>
-                  <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
+                {([{ mode: "icons", label: "縮圖", Icon: LayoutGrid }, { mode: "details", label: "清單", Icon: List }] as const).map(({ mode, label, Icon }) =>
+                  <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-11 items-center gap-1 rounded-lg px-3 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
               </div>
               <select aria-label="檔案排序" className="min-h-11 min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-2 text-sm font-medium" value={sort} onChange={e => setSort(e.target.value as TrainingSort)}>
                 <option value="updated">最新更新</option><option value="date">訓練日期</option><option value="name">名稱</option>
@@ -411,7 +414,6 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
           const versions = sortedTrainingVersions(material.training_material_versions);
           const latest = versions[0];
           return <>
-            <button ref={detailBackRef} type="button" className={buttonClass + " gap-1"} onClick={returnToList}><ArrowLeft aria-hidden="true" className="h-4 w-4" />返回檔案清單</button>
             <article key={material.id} className="space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#64645F]">
               {material.pinned && <span className="rounded-full bg-[#F3EEFF] px-2 py-1 text-[#785AA5]">置頂</span>}
@@ -445,18 +447,18 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
       <iframe className="min-h-0 flex-1 rounded-xl border bg-white" title={preview.title} src={preview.url} />
       <a href={preview.url} target="_blank" rel="noopener noreferrer" className={buttonClass}>以新視窗開啟</a>
     </div>;
-  return <section aria-label="訓練資料與服事資訊" className={embedded ? "mb-5 min-w-0 text-[#1F2937]" : "mx-auto max-w-3xl"}>
+  return <section aria-label="資料庫與服事資訊" className={embedded ? "mb-5 min-w-0 text-[#1F2937]" : "mx-auto max-w-3xl"}>
     {embedded ? <>
-      <div className="grid grid-cols-2 items-stretch gap-2.5">
+      <div className={announcementCard ? "grid grid-cols-2 items-stretch gap-2.5" : "grid grid-cols-1"}>
         <button type="button" aria-haspopup="dialog" aria-expanded={expanded} onClick={() => { setExpanded(true); if (!formOpen && !loading) void load(); }}
-          className="flex min-h-[100px] min-w-0 flex-col items-start gap-2 rounded-[20px] border border-[#E6EAF0] bg-white p-3 text-left shadow-sm">
-          <span className="flex w-full items-center gap-1.5 text-sm font-black"><FolderOpen aria-hidden="true" className="h-5 w-5 shrink-0 text-[#00A6A6]" />訓練資料<ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 shrink-0 text-[#007F80]" /></span>
+          className="flex min-h-[76px] min-w-0 flex-col items-start justify-center gap-1.5 rounded-[20px] border border-[#E6EAF0] bg-white p-3 text-left shadow-sm">
+          <span className="flex w-full items-center gap-1.5 text-sm font-black"><FolderOpen aria-hidden="true" className="h-5 w-5 shrink-0 text-[#00A6A6]" />資料庫<ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 shrink-0 text-[#007F80]" /></span>
           <span className="text-xs text-[#64645F]">{loading ? "載入中…" : error && !totalPublished ? "點入查看" : totalPublished + " 份資料"}</span>
-          <span className="mt-auto text-xs font-black text-[#007F80]">開啟檔案庫</span>
+
         </button>
         {announcementCard}
       </div>
-      <dialog ref={dialogRef} aria-labelledby="training-library-title" onCancel={event => { event.preventDefault(); if (preview) closePreview(); else closeLibrary(); }} onClose={() => setExpanded(false)}
+      <dialog ref={dialogRef} aria-labelledby="training-library-title" onCancel={event => { event.preventDefault(); if (preview) closePreview(); else goBack(); }} onClose={() => setExpanded(false)}
         className="fixed inset-0 m-0 h-[100dvh] max-h-none w-full max-w-none overflow-y-auto overscroll-contain border-0 bg-[#FFF9F3] px-4 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))] text-[#1F2937]">
         {expanded && <><div inert={!!preview}>{libraryContent}</div>{filePreview}</>}
       </dialog>
