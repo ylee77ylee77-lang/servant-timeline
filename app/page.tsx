@@ -4993,10 +4993,8 @@ export default function App() {
 
     return (
       <div className="flex-1 overflow-y-auto pb-28 px-5 pt-6 bg-[#FFF9F3]">
-        <div className="mb-6 flex items-center justify-between gap-2 px-1">
-          <h2 className="text-2xl font-extrabold text-[#1F2937] tracking-tight">報到</h2>
-          {rehearsal.available && !isCheckedIn && <button type="button" className="min-h-11 rounded-xl border border-[#785AA5]/25 bg-white px-3 text-xs font-black text-[#785AA5]" onClick={rehearsal.enter}>進入演練</button>}
-        </div>
+        {isCoordinator && <ServiceAnnouncementBanner board={announcementBoard} />}
+        {rehearsal.available && !isCheckedIn && <div className="mb-3 flex justify-end"><button type="button" className="min-h-11 rounded-xl border border-[#785AA5]/25 bg-white px-3 text-xs font-black text-[#785AA5]" onClick={rehearsal.enter}>進入演練</button></div>}
 
         <div className="bg-white p-6 rounded-[24px] border border-[#E6EAF0] shadow-lg shadow-[#785AA5]/5 mb-5">
           <div className="relative min-h-5">
@@ -5246,7 +5244,7 @@ export default function App() {
               </div>
             ) : null}
 
-        {isCoordinator && <TrainingLibrary key={session.user.id} embedded announcementCard={<ServiceAnnouncementCard board={announcementBoard} />} />}
+        {isCoordinator && <TrainingLibrary key={session.user.id} embedded announcementCard={isAdmin ? <ServiceAnnouncementCard board={announcementBoard} /> : undefined} />}
         {isAdmin && <MessageBoard key={`board:${session.user.id}`} />}
       </div>
     );
@@ -7030,7 +7028,7 @@ export default function App() {
         
         {/* 全新品牌風格 - 頂部 Header */}
         <header className="sticky top-0 z-20 px-5 pt-6 pb-5 bg-gradient-to-br from-[#FFF9F3] via-[#F7F1FF] to-[#FFF2F4] border-b border-[#E6EAF0] rounded-b-[32px] shadow-sm mb-2">
-          {isCoordinator && <ServiceAnnouncementBanner board={announcementBoard} />}
+          {isCoordinator && (activeTab !== "checkin" || rehearsalMode || !!fetchError) && <ServiceAnnouncementBanner board={announcementBoard} />}
 
   {/* 第一層：品牌與時間 */}
   <div className="flex items-start justify-between gap-4">
@@ -7174,7 +7172,7 @@ export default function App() {
     </>
   )}
 </header>
-        {isCoordinator && <ServiceAnnouncementDialog key={`announcements:${session.user.id}`} board={announcementBoard} isAdmin={isAdmin} />}
+        {isAdmin && <ServiceAnnouncementDialog key={`announcements:${session.user.id}`} board={announcementBoard} isAdmin={isAdmin} />}
         {/* 主內容區 */}
         {fetchError && !(rehearsalMode && (activeTab === "checkin" || activeTab === "timeline")) ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[#FFF9F3] text-center overflow-y-auto pb-28">
