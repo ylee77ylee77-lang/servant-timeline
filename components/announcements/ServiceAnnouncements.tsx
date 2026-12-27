@@ -44,10 +44,10 @@ export function ServiceAnnouncementBanner({ board }: { board: AnnouncementBoard 
   const item = frame && board.important[frame.current];
   const previous = frame && frame.previous !== null ? board.important[frame.previous] : null;
   return <>
-    {frame && item && !board.error && <div className="mb-3 min-w-0 rounded-xl border border-[#F25D6B] bg-[#B33F50] text-white shadow-sm">
+    {frame && item && !board.error && <div className="mb-3 min-w-0 rounded-xl border border-[#F25D6B]/35 bg-[#FFF2F4] text-[#B33F50] shadow-sm">
       <button type="button" onClick={() => setReadId(item.id)}
         onFocus={event => setKeyboardFocused(event.currentTarget.matches(":focus-visible"))} onBlur={() => setKeyboardFocused(false)}
-        className="flex min-h-[50px] w-full min-w-0 flex-col justify-center rounded-xl px-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label={"重要公告 " + (frame.current + 1) + "／" + count + "：" + item.title + "，查閱完整公告"}>
+        className="flex min-h-[50px] w-full min-w-0 flex-col justify-center rounded-xl px-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B33F50]" aria-label={"重要公告 " + (frame.current + 1) + "／" + count + "：" + item.title + "，查閱完整公告"}>
         <span className="flex w-full min-w-0 items-center gap-2"><Bell className="h-5 w-5 shrink-0" aria-hidden="true"/>
         <span className={`min-w-0 flex-1 ${bannerStyles.viewport}`} aria-hidden="true">
           <span key={index} className={`${bannerStyles.track} ${previous ? bannerStyles.slide : ""}`}>
@@ -57,7 +57,7 @@ export function ServiceAnnouncementBanner({ board }: { board: AnnouncementBoard 
         </span>
         <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true"/></span>
       <span className="flex min-h-2.5 w-full flex-wrap items-center justify-center gap-1.5 pb-0.5" aria-hidden="true">
-        {board.important.map((notice, i) => <span key={notice.id} className={"h-1 rounded-full transition-[width,background-color] motion-reduce:transition-none " + (i === frame.current ? "w-3 bg-white" : "w-1 bg-white/45")} />)}
+        {board.important.map((notice, i) => <span key={notice.id} className={"h-1 rounded-full transition-[width,background-color] motion-reduce:transition-none " + (i === frame.current ? "w-3 bg-[#B33F50]" : "w-1 bg-[#B33F50]/65")} />)}
       </span>
       </button>
     </div>}
