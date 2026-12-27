@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { activeAnnouncements, announcementValues, taipeiDate, type ServiceAnnouncement } from "../lib/announcements/service-announcements.ts";
+import { activeAnnouncements, announcementValues, announcementCarouselFrame, taipeiDate, type ServiceAnnouncement } from "../lib/announcements/service-announcements.ts";
 
 const row = (id: string, x: Partial<ServiceAnnouncement> = {}): ServiceAnnouncement => ({ id, title: id, body: "公告", important:false, archived:false, expires_on:null, created_at:"2026-12-27T00:00:00Z", updated_at:"2026-12-27T00:00:00Z", ...x });
 test("Taipei expiry is inclusive; important first; no duplicates or archived notices", () => {
@@ -26,4 +26,27 @@ test("announcements mount one shared role-gated feed for card and header, pollin
   assert.ok(feed.includes("document.visibilityState"));
   assert.ok(feed.includes("rows: (data ?? [])"));
   assert.ok(feed.includes("request.current === id"));
+});
+
+test("announcement carousel advances upward in order and loops from last to first", () => {
+  assert.equal(announcementCarouselFrame(0, 0), null);
+  assert.deepEqual(announcementCarouselFrame(1, 4), {current:0,previous:null});
+  assert.deepEqual([0,1,2,3,4,5,6].map(step=>announcementCarouselFrame(3,step)), [
+    {current:0,previous:null},{current:1,previous:0},{current:2,previous:1},
+    {current:0,previous:2},{current:1,previous:0},{current:2,previous:1},{current:0,previous:2}
+  ]);
+  assert.deepEqual(announcementCarouselFrame(2, 3), {current:1,previous:0});
+});
+test("the banner keeps fixed controls and animates the two title rows upward, with reduced-motion support", () => {
+  const source = readFileSync("components/announcements/ServiceAnnouncements.tsx","utf8");
+  const css = readFileSync("components/announcements/ServiceAnnouncementBanner.module.css","utf8");
+  assert.ok(source.includes("key={index}"));
+  assert.ok(source.includes("frame.previous === null"));
+  assert.ok(source.includes("count < 2 || paused"));
+  assert.ok(source.includes('document.visibilityState === "visible"'));
+  assert.ok(source.includes("line-clamp-2"));
+  assert.ok(source.includes("bg-[#B33F50]"));
+  assert.match(css,/from\s*\{\s*transform: translateY\(0\);\s*\}/);
+  assert.match(css,/to\s*\{\s*transform: translateY\(-100%\);\s*\}/);
+  assert.ok(css.includes("prefers-reduced-motion: reduce"));
 });

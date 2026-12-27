@@ -3,8 +3,9 @@
 import { Bell, ChevronRight, ArrowLeft, Pause, Play } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import { announcementValues, taipeiDate, type AnnouncementDraft, type ServiceAnnouncement } from "@/lib/announcements/service-announcements";
+import { announcementValues, announcementCarouselFrame, taipeiDate, type AnnouncementDraft, type ServiceAnnouncement } from "@/lib/announcements/service-announcements";
 import type { AnnouncementBoard } from "./useServiceAnnouncements";
+import bannerStyles from "./ServiceAnnouncementBanner.module.css";
 
 const button = "inline-flex min-h-11 items-center justify-center rounded-xl border border-[#785AA5]/25 bg-white px-3 text-sm font-bold text-[#785AA5] disabled:opacity-50";
 const input = "mt-1 w-full min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-3 py-2 text-base";
@@ -20,8 +21,7 @@ export function ServiceAnnouncementCard({ board }: { board: AnnouncementBoard })
   </button>;
 }
 
-// A restrained rotating title, not a continuously moving marquee. Tap to read
-// full text; pause control keeps auto-rotation accessible.
+// Fixed label and actions; only the two title rows move, always upward.
 export function ServiceAnnouncementBanner({ board }: { board: AnnouncementBoard }) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -33,14 +33,22 @@ export function ServiceAnnouncementBanner({ board }: { board: AnnouncementBoard 
     }, 6000);
     return () => window.clearInterval(timer);
   }, [count, paused]);
-  if (!count || board.error) return null;
-  const item = board.important[index % count];
-  return <div className="mb-3 flex min-w-0 items-center gap-1 rounded-xl border border-[#F25D6B]/25 bg-[#FFF2F4] px-2 text-[#1F2937]">
-    <button type="button" onClick={board.open} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left" aria-label={"重要公告：" + item.title + "，開啟公告"}>
-      <Bell className="h-4 w-4 shrink-0 text-[#F25D6B]" aria-hidden="true"/><span className="shrink-0 text-xs font-black text-[#B33F50]">重要公告</span>
-      <span className="min-w-0 flex-1 truncate text-xs font-bold">{item.title}</span><ChevronRight className="h-4 w-4 shrink-0 text-[#785AA5]" aria-hidden="true"/>
+  const frame = announcementCarouselFrame(count, index);
+  if (!frame || board.error) return null;
+  const item = board.important[frame.current];
+  const previous = frame.previous === null ? null : board.important[frame.previous];
+  return <div className="mb-3 flex min-w-0 items-center gap-1 rounded-2xl border-2 border-[#F25D6B] bg-[#B33F50] px-2 text-white shadow-md">
+    <button type="button" onClick={board.open} className="flex min-h-[64px] min-w-0 flex-1 items-center gap-2 rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label={"重要公告：" + item.title + "，開啟公告"}>
+      <span className="flex shrink-0 flex-col items-center justify-center gap-1 border-r border-white/30 pr-2.5 text-xs font-black"><Bell className="h-5 w-5" aria-hidden="true"/>重要公告</span>
+      <span className={`min-w-0 flex-1 ${bannerStyles.viewport}`} aria-hidden="true">
+        <span key={index} className={`${bannerStyles.track} ${previous ? bannerStyles.slide : ""}`}>
+          {previous && <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-base font-black leading-5">{previous.title}</span></span>}
+          <span className={bannerStyles.item}><span className="line-clamp-2 min-w-0 w-full break-words text-base font-black leading-5">{item.title}</span></span>
+        </span>
+      </span>
+      <ChevronRight className="h-5 w-5 shrink-0" aria-hidden="true"/>
     </button>
-    {count > 1 && <button type="button" onClick={() => setPaused(p => !p)} className="min-h-11 min-w-11" aria-label={paused ? "繼續輪播" : "暫停輪播"}>{paused ? <Play className="mx-auto h-4 w-4"/> : <Pause className="mx-auto h-4 w-4"/>}</button>}
+    {count > 1 && <button type="button" onClick={() => setPaused(p => !p)} className="min-h-11 min-w-11 rounded-xl border border-white/40 bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label={paused ? "繼續輪播" : "暫停輪播"}>{paused ? <Play className="mx-auto h-4 w-4" aria-hidden="true"/> : <Pause className="mx-auto h-4 w-4" aria-hidden="true"/>}</button>}
   </div>;
 }
 
