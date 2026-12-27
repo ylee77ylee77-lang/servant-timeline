@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
     const supabase = getSupabaseAdminClient();
     const { data: nodes, error: nodeError } = await supabase
       .from("timeline_nodes")
-      .select("id,service_type,time,title,assignee,location,details,sort_order")
+      .select("id,service_type,time,title,assignee,location,details,sort_order,voice_pre5_simple,voice_pre5_standard,voice_pre5_detailed,voice_now_simple,voice_now_standard,voice_now_detailed")
       .is("service_id", null)
       .eq("is_active", true)
       .in("service_type", [...SERVICE_TYPES])
