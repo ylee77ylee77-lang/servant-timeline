@@ -10,7 +10,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   TRAINING_ACCEPT, TRAINING_BUCKET, TRAINING_UNCLASSIFIED, normalizeTrainingCategory,
   sortedTrainingVersions, trainingCategoryOptions, trainingFileInfo, trainingFileKind,
-  trainingFileLabel, trainingLink, trainingBrowseMaterials, trainingFolders, trainingYears, trainingViewPreference,
+  trainingFileLabel, trainingLink, trainingBrowseMaterials, trainingFolders, trainingFolderName, trainingYears, trainingViewPreference,
   type TrainingBrowseScope, type TrainingMaterial, type TrainingSort, type TrainingVersion, type TrainingViewMode,
 } from "@/lib/training/materials";
 
@@ -27,6 +27,10 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
   const { isCoordinator, isAdmin, session } = useAuth();
   const [expanded, setExpanded] = useState(!embedded);
   const [materials, setMaterials] = useState<TrainingMaterial[]>([]);
+  const [folderNames, setFolderNames] = useState<string[]>([]);
+  const [folderEditor, setFolderEditor] = useState<{ original: string | null; name: string } | null>(null);
+  const folderSaving = useRef(false);
+  const loadVersion = useRef(0);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<TrainingBrowseScope>({ kind: "folders" });
   const [year, setYear] = useState("");
@@ -103,22 +107,29 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
 
   const load = useCallback(async () => {
     if (!isCoordinator) return;
+    const request = ++loadVersion.current;
     setLoading(true);
     setError("");
     try {
-      const { data, error: readError } = await getSupabaseBrowserClient()
+      const db = getSupabaseBrowserClient();
+      const [{ data, error: readError }, { data: catalog, error: folderError }] = await Promise.all([db
         .from("training_materials")
         .select("id,title,category,training_date,description,pinned,archived,updated_at,training_material_versions(id,version,storage_path,original_filename,mime_type,file_size,external_url,created_at)")
         .order("pinned", { ascending: false })
         .order("training_date", { ascending: false })
-        .order("updated_at", { ascending: false });
-      if (readError) throw readError;
+        .order("updated_at", { ascending: false }),
+        db.from("training_folders").select("name").order("sort_order").order("name")]);
+      if (readError || folderError) throw readError || folderError;
+      if (request !== loadVersion.current) return;
       setMaterials((data || []) as TrainingMaterial[]);
+      setFolderNames((catalog || []).map(row => row.name));
     } catch {
+      if (request !== loadVersion.current) return;
       setMaterials([]);
+      setFolderNames([]);
       setError("無法載入資料，請稍後重試。");
     } finally {
-      setLoading(false);
+      if (request === loadVersion.current) setLoading(false);
     }
   }, [isCoordinator]);
   useEffect(() => {
@@ -156,10 +167,39 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
     dialogRef.current?.close();
     setExpanded(false);
   }
+  function startFolderEdit(original: string | null = null) {
+    if (!isAdmin || busy) return;
+    setFolderEditor({ original, name: original ?? "" });
+    setMessage("");
+    setError("");
+    dialogRef.current?.scrollTo({ top: 0 });
+  }
+  async function saveFolder(event: FormEvent) {
+    event.preventDefault();
+    if (!isAdmin || !folderEditor || busy || folderSaving.current) return;
+    folderSaving.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const name = trainingFolderName(folderEditor.name), original = folderEditor.original;
+      if (name === original) { setFolderEditor(null); return; }
+      const db = getSupabaseBrowserClient();
+      const result = original
+        ? await db.from("training_folders").update({ name }).eq("name", original).select("name").single()
+        : await db.from("training_folders").insert({ name }).select("name").single();
+      if (result.error || !result.data) throw new Error(result.error?.code === "23505" ? "已有同名資料夾。" : "無法儲存資料夾，請重新整理後再試。");
+      setFolderEditor(null);
+      openScope(original ? { kind: "category", category: name } : { kind: "folders" });
+      setMessage(original ? "資料夾已重新命名。" : "已新增資料夾。");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "無法儲存資料夾。");
+    } finally { folderSaving.current = false; setBusy(false); }
+  }
   function startEdit(material?: TrainingMaterial) {
     setEditing(material?.id ?? null);
     setForm(material ? { title: material.title, category: material.category === TRAINING_UNCLASSIFIED ? "" : material.category, trainingDate: material.training_date,
-      description: material.description, pinned: material.pinned, source: "keep", link: "" } : { ...emptyForm(), category: scope.kind === "category" && scope.category !== TRAINING_UNCLASSIFIED && trainingCategoryOptions().includes(scope.category) ? scope.category : "" });
+      description: material.description, pinned: material.pinned, source: "keep", link: "" } : { ...emptyForm(), category: scope.kind === "category" && scope.category !== TRAINING_UNCLASSIFIED && trainingCategoryOptions(undefined, folderNames).includes(scope.category) ? scope.category : "" });
     setFile(null);
     setError("");
     setMessage("");
@@ -209,7 +249,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
       setFormOpen(false);
       setFile(null);
       setShowArchived(false);
-      openScope({ kind: "category", category: categoryValue });
+      openScope(categoryValue === TRAINING_UNCLASSIFIED ? { kind: "folders" } : { kind: "category", category: categoryValue });
       setMessage(editing ? "資料已更新。" : "資料已發布。");
       await load();
     } catch (e) {
@@ -295,44 +335,85 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
     <p className="mb-4 font-bold text-[#F25D6B]">你沒有資料查閱權限。</p><Link href="/" className={buttonClass}>返回</Link>
   </div>;
   const applicable = materials.filter(m => m.archived === showArchived && m.training_material_versions.length > 0);
-  const folders = trainingFolders(applicable);
+  const folders = trainingFolders(applicable, folderNames, isAdmin);
   const years = trainingYears(applicable);
   const visible = trainingBrowseMaterials(materials, { scope, query, year, sort, archived: showArchived });
   const selected = applicable.find(m => m.id === selectedId);
   const showFolders = scope.kind === "folders" && !query.trim() && !year;
-  const scopeTitle = scope.kind === "category" ? scope.category : scope.kind === "important" ? "重要資料" : "全部檔案";
+  const scopeTitle = scope.kind === "category" ? scope.category : "搜尋結果";
+  const rootFiles = visible.filter(m => normalizeTrainingCategory(m.category) === TRAINING_UNCLASSIFIED);
   const totalPublished = materials.filter(m => !m.archived && m.training_material_versions.length > 0).length;
-  const atRoot = !formOpen && !selected && showFolders;
-  const pageTitle = formOpen ? (editing ? "編輯資料" : "新增資料") : selected ? "檔案資訊" : showFolders ? "資料庫" : scopeTitle;
+  const atRoot = !folderEditor && !formOpen && !selected && showFolders;
+  const pageTitle = folderEditor ? (folderEditor.original ? "重新命名資料夾" : "新增資料夾") : formOpen ? (editing ? "編輯資料" : "新增資料") : selected ? "檔案資訊" : showFolders ? "資料庫" : scopeTitle;
   function goBack() {
     if (busy) return;
-    if (formOpen) setFormOpen(false);
+    if (folderEditor) setFolderEditor(null);
+    else if (formOpen) setFormOpen(false);
     else if (selected) returnToList();
     else if (!showFolders) openScope({ kind: "folders" });
     else closeLibrary();
   }
   const setField = <K extends keyof EditForm>(key: K, value: EditForm[K]) => setForm(prev => ({ ...prev, [key]: value }));
 
+  function renderBrowseControls() {
+    return <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="group" aria-label="檔案檢視模式" className="inline-flex min-w-0 rounded-xl border border-[#D9DEE7] bg-white p-1">
+                {([{ mode: "icons", label: "縮圖", Icon: LayoutGrid }, { mode: "details", label: "清單", Icon: List }] as const).map(({ mode, label, Icon }) =>
+                  <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-11 items-center gap-1 rounded-lg px-3 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
+              </div>
+              <select aria-label="檔案排序" className="min-h-11 min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-2 text-sm font-medium" value={sort} onChange={e => setSort(e.target.value as TrainingSort)}>
+                <option value="updated">最新更新</option><option value="date">訓練日期</option><option value="name">名稱</option>
+              </select>
+            </div>;
+  }
+  function renderMaterialList(items: TrainingMaterial[]) {
+    return <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
+                {items.map(material => {
+                  const version = sortedTrainingVersions(material.training_material_versions)[0];
+                  const link = version.external_url && trainingLink(version.external_url);
+                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
+                    <button type="button" onClick={() => selectMaterial(material.id)} aria-label={"查看：" + material.title}
+                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
+                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
+                        <FileKindIcon version={version} large={false} />}
+                      <span className="min-w-0 max-w-full space-y-1">
+                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
+                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
+                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
+                      </span>
+                    </button>
+                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
+                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => void openFile(version, "download")} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
+                  </div>;
+                })}
+              </div>;
+  }
   const libraryContent = <div className="mx-auto min-w-0 max-w-3xl space-y-3">
     <div className="sticky top-[env(safe-area-inset-top)] z-10 -mx-4 flex min-h-14 items-center gap-2 border-b border-[#E6EAF0] bg-[#FFF9F3] px-4 py-2">
       {embedded || !atRoot ? <button ref={detailBackRef} type="button" className={buttonClass + " shrink-0"} disabled={busy} onClick={goBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回</button> :
         <Link href="/" className={buttonClass + " shrink-0"}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回</Link>}
       <h1 id="training-library-title" className="min-w-0 flex-1 truncate text-lg font-black">{pageTitle}</h1>
-      {isAdmin && !formOpen && !selected && !showArchived && <button className={primaryClass + " shrink-0"} type="button" onClick={() => startEdit()}>＋ 新增</button>}
+      {isAdmin && !folderEditor && !formOpen && !selected && !showArchived && <button className={primaryClass + " shrink-0"} type="button" disabled={busy || loading || !!error && folderNames.length === 0} onClick={() => startEdit()}>＋ 新增資料</button>}
     </div>
     {isAdmin && atRoot && <div role="group" aria-label="資料狀態" className="grid grid-cols-2 rounded-xl border border-[#E6EAF0] bg-white p-1">
       {([{ archived: false, label: "已發布" }, { archived: true, label: "已下架" }] as const).map(({archived, label}) => <button key={label} type="button" aria-pressed={showArchived === archived} disabled={busy} onClick={() => { setShowArchived(archived); openScope({ kind: "folders" }); }} className={"min-h-11 rounded-lg text-sm font-bold " + (showArchived === archived ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}>{label}</button>)}
     </div>}
+    {isAdmin && atRoot && !showArchived && !loading && <button type="button" className={buttonClass + " w-full gap-2"} disabled={busy || !!error && folderNames.length === 0} onClick={() => startFolderEdit()}>＋ 新增資料夾</button>}
+    {isAdmin && !folderEditor && !formOpen && !selected && scope.kind === "category" && scope.category !== TRAINING_UNCLASSIFIED && !showArchived && <button type="button" className={buttonClass + " w-full"} disabled={busy || loading} onClick={() => startFolderEdit(scope.category)}>重新命名資料夾</button>}
     {error && <div role="alert" className="rounded-xl bg-[#FFF2F4] p-3 text-sm font-bold text-[#B72C42]">{error}</div>}
     {message && <div role="status" className="rounded-xl bg-[#E7F8F7] p-3 text-sm font-bold text-[#007F80]">{message}</div>}
-      {isAdmin && formOpen && <form ref={editorRef} onSubmit={submit} className="scroll-mt-20 space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
+    {isAdmin && folderEditor && <form className="space-y-4 rounded-2xl border border-[#E6EAF0] bg-white p-4" onSubmit={saveFolder}>
+      <label className="block text-sm font-bold">資料夾名稱<input className={inputClass} value={folderEditor.name} required maxLength={60} onChange={event => setFolderEditor(previous => previous ? { ...previous, name: event.target.value } : previous)} /></label>
+      <div className="grid grid-cols-2 gap-2"><button type="button" className={buttonClass} disabled={busy} onClick={() => setFolderEditor(null)}>取消</button><button type="submit" className={primaryClass} disabled={busy}>{busy ? "儲存中…" : "儲存"}</button></div>
+    </form>}
+      {isAdmin && !folderEditor && formOpen && <form ref={editorRef} onSubmit={submit} className="scroll-mt-20 space-y-3 rounded-[24px] border border-[#E6EAF0] bg-white p-4 shadow-sm">
 
         <label className="block text-sm font-bold">資料名稱<input className={inputClass} required maxLength={120} value={form.title} onChange={e => setField("title", e.target.value)} /></label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm font-bold">分類（選填）
             <select className={inputClass} value={form.category} onChange={e => setField("category", e.target.value)}>
               <option value="">{TRAINING_UNCLASSIFIED}</option>
-              {trainingCategoryOptions(materials.find(m => m.id === editing)?.category).map(c => <option key={c} value={c}>{c}</option>)}
+              {trainingCategoryOptions(materials.find(m => m.id === editing)?.category, folderNames).map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </label>
           <label className="block min-w-0 text-sm font-bold">訓練日期<input className={inputClass} type="date" required value={form.trainingDate} onChange={e => setField("trainingDate", e.target.value)} /></label>
@@ -352,7 +433,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
           <button type="submit" className={primaryClass} disabled={busy}>{busy ? "處理中…" : editing ? "儲存" : "發布"}</button>
         </div>
       </form>}
-    {!formOpen && <>
+    {!folderEditor && !formOpen && <>
       {showArchived && <p className="rounded-xl bg-[#F3EEFF] p-3 text-sm font-bold text-[#785AA5]">已下架資料（僅管理員可見）</p>}
       {!selected && <>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -364,9 +445,7 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
         {loading ? <p role="status" className="py-8 text-center text-sm text-[#64645F]">正在載入資料…</p> :
           error && !applicable.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-5 text-center"><button className={buttonClass} type="button" onClick={() => void load()}>重新載入</button></div> :
           showFolders ? <>
-            <div className="divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white" aria-label="分類資料夾">
-              <button type="button" className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left" onClick={() => openScope({ kind: "all" })}><FolderOpen aria-hidden="true" className="h-6 w-6 shrink-0 text-[#007F80]" /><span className="min-w-0 flex-1 font-bold">全部檔案</span><span className="text-sm text-[#64645F]">{applicable.length}</span><ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" /></button>
-              <button type="button" className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left" onClick={() => openScope({ kind: "important" })}><Folder aria-hidden="true" className="h-6 w-6 shrink-0 text-[#785AA5]" /><span className="min-w-0 flex-1 font-bold">重要資料</span><span className="text-sm text-[#64645F]">{applicable.filter(m => m.pinned).length}</span><ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" /></button>
+            {folders.length > 0 && <div className="divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white" aria-label="分類資料夾">
               {folders.map(folder => <button key={folder.category} type="button" onClick={() => openScope({ kind: "category", category: folder.category })}
                 className="flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-3 text-left">
                 <Folder aria-hidden="true" className="h-6 w-6 shrink-0 fill-[#00B8B8]/10 text-[#008C8C]" />
@@ -374,39 +453,14 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
                 <span className="shrink-0 text-sm text-[#64645F]">{folder.count}</span>
                 <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" />
               </button>)}
-            </div>
+            </div>}
+            {rootFiles.length > 0 && <><h2 className="text-sm font-bold text-[#64645F]">檔案</h2>{renderBrowseControls()}{renderMaterialList(rootFiles)}</>}
+            {!folders.length && !rootFiles.length && <p className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">尚無資料。</p>}
           </> : <>
             <p className="text-sm font-medium text-[#64645F]">{visible.length} 份資料</p>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div role="group" aria-label="檔案檢視模式" className="inline-flex min-w-0 rounded-xl border border-[#D9DEE7] bg-white p-1">
-                {([{ mode: "icons", label: "縮圖", Icon: LayoutGrid }, { mode: "details", label: "清單", Icon: List }] as const).map(({ mode, label, Icon }) =>
-                  <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => changeView(mode)} className={"flex min-h-11 items-center gap-1 rounded-lg px-3 text-sm font-bold " + (viewMode === mode ? "bg-[#F3EEFF] text-[#785AA5]" : "text-[#64645F]")}><Icon aria-hidden="true" className="h-4 w-4 shrink-0" />{label}</button>)}
-              </div>
-              <select aria-label="檔案排序" className="min-h-11 min-w-0 rounded-xl border border-[#D9DEE7] bg-white px-2 text-sm font-medium" value={sort} onChange={e => setSort(e.target.value as TrainingSort)}>
-                <option value="updated">最新更新</option><option value="date">訓練日期</option><option value="name">名稱</option>
-              </select>
-            </div>
+            {renderBrowseControls()}
             {!visible.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">{query.trim() || year ? "沒有符合的資料。" : "尚無資料。"}</div> :
-              <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
-                {visible.map(material => {
-                  const version = sortedTrainingVersions(material.training_material_versions)[0];
-                  const link = version.external_url && trainingLink(version.external_url);
-                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
-                    <button type="button" onClick={() => selectMaterial(material.id)} aria-label={"查看：" + material.title}
-                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
-                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
-                        <FileKindIcon version={version} large={false} />}
-                      <span className="min-w-0 max-w-full space-y-1">
-                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
-                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
-                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
-                      </span>
-                    </button>
-                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
-                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => void openFile(version, "download")} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
-                  </div>;
-                })}
-              </div>}
+              renderMaterialList(visible)}
           </>}
       </>}
       {selected && (() => {
