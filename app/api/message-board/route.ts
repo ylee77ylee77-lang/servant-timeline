@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireActiveUser, getAuthErrorResponse } from "@/lib/auth/require-admin";
 import { getSupabaseAdminClient } from "@/lib/supabase/server-admin";
-import { moderateMessage, validMessageBody } from "@/lib/message-board/moderation";
+import { moderateMessage, validMessageBody, type Visibility } from "@/lib/message-board/moderation";
+import { BOARD_MAX_PAGE_SIZE, BOARD_PAGE_SIZE } from "@/lib/message-board/feed-refresh";
 
 const headers = { "Cache-Control": "private, no-store, max-age=0" };
 const response = (value: unknown, status = 200) => NextResponse.json(value, { status, headers });
@@ -33,16 +34,37 @@ export async function GET(request: NextRequest) {
     const summary = params.get("summary") === "1";
     const parent = params.get("thread");
     const offset = Number(params.get("offset") ?? "0");
-    if ((parent !== null && !uuid(parent)) || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000 || (summary && (parent || review))) return invalid();
+    const requestedLimit = Number(params.get("limit") ?? BOARD_PAGE_SIZE);
+    if ((parent !== null && !uuid(parent)) || !Number.isSafeInteger(offset) || offset < 0 || offset > 10000 || !Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > BOARD_MAX_PAGE_SIZE || (summary && (parent || review))) return invalid();
     if (review && !user.roles.includes("admin")) return dbError("board_forbidden");
-    const limit = summary ? 1 : 20;
+    const limit = summary ? 1 : requestedLimit;
     const db = getSupabaseAdminClient();
     const { data, error } = review
       ? await db.rpc("board_review_queue", { p_actor: user.userId, p_offset: offset, p_limit: limit + 1 })
       : await db.rpc("board_feed", { p_actor: user.userId, p_parent: parent, p_offset: summary ? 0 : offset, p_limit: summary ? 1 : limit + 1, p_public_only: summary });
     if (error) return dbError(error.message);
     const rows = Array.isArray(data) ? data : [];
-    return response({ items: rows.slice(0, limit), more: rows.length > limit });
+    // The RPC enforces thread scope. Refresh the header too, selecting only
+    // the published text for other viewers; raw text is queried only by owner.
+    let threadHeader: { body: string; visibility: Visibility } | undefined;
+    if (parent && !review && !summary) {
+      const { data: root, error: rootError } = await db.from("board_posts")
+        .select("author_id,public_body,visibility").eq("id", parent)
+        .is("parent_id", null).is("deleted_at", null).maybeSingle();
+      if (rootError) return dbError(rootError.message);
+      if (!root || (root.visibility === "hidden" && root.author_id !== user.userId)) return dbError("board_missing");
+      if (root.author_id === user.userId) {
+        const { data: ownRoot, error: ownError } = await db.from("board_posts")
+          .select("original_body,visibility").eq("id", parent).eq("author_id", user.userId)
+          .is("parent_id", null).is("deleted_at", null).maybeSingle();
+        if (ownError) return dbError(ownError.message);
+        if (!ownRoot) return dbError("board_missing");
+        threadHeader = { body: ownRoot.original_body, visibility: ownRoot.visibility as Visibility };
+      } else {
+        threadHeader = { body: root.public_body, visibility: "visible" };
+      }
+    }
+    return response({ items: rows.slice(0, limit), more: rows.length > limit, ...(threadHeader ? { threadHeader } : {}) });
   } catch (error) {
     return authError(error);
   }
