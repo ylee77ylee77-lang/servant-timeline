@@ -54,7 +54,11 @@ test("the banner keeps fixed controls and animates the two title rows upward, wi
   assert.ok(source.includes("onClick={() => selectNotice(item.id)}"));
   assert.ok(source.includes('document.visibilityState === "visible"'));
   assert.ok(source.includes("line-clamp-2"));
-  assert.ok(source.includes("bg-[#B33F50]"));
+  const banner = source.slice(source.indexOf("export function ServiceAnnouncementBanner"),source.indexOf("export function ServiceAnnouncementDialog"));
+  assert.ok(banner.includes("border-[#F25D6B]/35 bg-[#FFF2F4] text-[#B33F50]"));
+  assert.ok(banner.includes("focus-visible:outline-[#B33F50]"));
+  assert.ok(banner.includes('"w-3 bg-[#B33F50]" : "w-1 bg-[#B33F50]/65"'));
+  assert.doesNotMatch(banner, /bg-\[#B33F50\] text-white/);
   assert.match(css,/from\s*\{\s*transform: translateY\(0\);\s*\}/);
   assert.match(css,/to\s*\{\s*transform: translateY\(-100%\);\s*\}/);
   assert.ok(css.includes("prefers-reduced-motion: reduce"));
