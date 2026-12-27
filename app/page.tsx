@@ -49,6 +49,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { getPublicSupabaseConfig } from '@/lib/supabase/config';
 import { isServiceType, SERVICE_TYPES, STATION_OPTIONS_BY_SERVICE } from '@/lib/services/catalog';
 import { getServiceActivationState, isLeadServiceOpen } from '@/lib/services/service-activation';
+import { selectFormalReminderNodes } from '@/lib/voice/formal-reminder-nodes';
 import { VOICE_STARTUP_CONFIRMATION, playPreloadedVoiceActivation, splitVoiceActivation, shouldSupersedeQueuedVoiceCue, type VoiceCueKind } from '@/lib/voice/startup-confirmation';
 import { rehearsalVoiceCues, dueRehearsalCues, nearRehearsalCue, selectRehearsalTask, rehearsalSpeechNode, dueRehearsalVibrationBlocks } from '@/lib/voice/rehearsal-cues';
 import { beginVoicePlayback, beginVoiceCapture, refreshVoicePlaybackMode } from '@/lib/voice/ios-audio-session';
@@ -397,7 +398,7 @@ export default function App() {
   const [isListening, setIsListening] = useState(false); // 麥克風聆聽狀態
   const [isThinking, setIsThinking] = useState(false); // AI 思考狀態
   const [voiceResultText, setVoiceResultText] = useState(""); // 語音指令解析文字回饋
-  const [voiceAssistantMessage, setVoiceAssistantMessage] = useState(""); // 語音助理最新提醒文字
+  const [voiceAssistantMessage, setVoiceAssistantMessage] = useState(""); // 語音播放異常提示
   const [globalVoiceSettings, setGlobalVoiceSettings] = useState<any>(DEFAULT_GLOBAL_VOICE_SETTINGS); // 全站共用語音設定
   const [voiceSettingsDraft, setVoiceSettingsDraft] = useState<any>(DEFAULT_GLOBAL_VOICE_SETTINGS); // 管理員調音草稿
   const [ttsUsage, setTtsUsage] = useState<any>(DEFAULT_TTS_USAGE); // Google TTS 本月用量
@@ -799,6 +800,17 @@ export default function App() {
     : filteredNodes;
   const showLiveTimeline = !isCoordinatorTimelinePreview
     || timelineViewService === (checkedInService || currentService);
+  // The read-only common timeline is authoritative for coordinator reminders.
+  // Previewing another service must never change the checked-in reminder scope.
+  const scopedFormalReminderNodes = selectFormalReminderNodes({
+    coordinator: isCoordinatorTimelinePreview,
+    checkedIn: checkinStatus !== "not_checked_in" && Boolean(checkInId),
+    checkedInService,
+    currentService,
+    sharedNodes: coordinatorTimelineNodes.filter(isNodeForCurrentPerson),
+    existingNodes: filteredNodes,
+  });
+  const formalReminderNodesLoading = isCoordinatorTimelinePreview && !coordinatorTimelineLoaded;
   const adminNodes = serviceNodes;
   const isNodeCompleted = (node: any) => node.checklist && node.checklist.length > 0 && node.checklist.every((c: any) => c.is_completed);
 
@@ -1409,49 +1421,18 @@ export default function App() {
       return response.blob();
     }
 
+    let cache: Cache | null = null;
     if ("caches" in window) {
-      const cache = await caches.open(VOICE_AUDIO_CACHE_NAME);
-      const cached = await cache.match(cacheUrl);
-      if (cached) {
-        return cached.blob();
-      }
-
-      const response = await fetch("/api/voice", {
-        method: "POST", signal,
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ text: cleanText, voiceProfile, serviceType: currentService, checkinDay: checkedInDay })
-      });
-
-      if (!response.ok) {
-        const contentType = response.headers.get("Content-Type") || "";
-        let errorPayload: any = null;
-
-        if (contentType.includes("application/json")) {
-          errorPayload = await response.json().catch(() => null);
-        } else {
-          const errorText = await response.text().catch(() => "");
-          errorPayload = { error: errorText || "語音產生失敗" };
+      try {
+        cache = await caches.open(VOICE_AUDIO_CACHE_NAME);
+        const cached = await cache.match(cacheUrl);
+        if (cached && !signal?.aborted) {
+          const blob = await cached.blob();
+          if (blob.size > 0) return blob;
         }
-
-        const error: any = new Error(errorPayload?.error || "語音產生失敗");
-        error.fallbackToBrowser = errorPayload?.fallbackToBrowser === true;
-        error.reason = errorPayload?.reason || "";
-        throw error;
-      }
-
-      const blob = await response.blob();
-      await cache.put(cacheUrl, new Response(blob, {
-        headers: {
-          "Content-Type": "audio/mpeg",
-          "Cache-Control": "public, max-age=31536000, immutable"
-        }
-      }));
-
-      return blob;
+      } catch { /* Optional local persistence must not block live speech. */ }
     }
+    if (signal?.aborted) throw new DOMException("語音已取消。", "AbortError");
 
     const response = await fetch("/api/voice", {
       method: "POST", signal,
@@ -1475,10 +1456,20 @@ export default function App() {
 
       const error: any = new Error(errorPayload?.error || "語音產生失敗");
       error.fallbackToBrowser = errorPayload?.fallbackToBrowser === true;
+      error.reason = errorPayload?.reason || "";
       throw error;
     }
 
-    return response.blob();
+    const blob = await response.blob();
+    if (cache && blob.size > 0 && !signal?.aborted) {
+      void cache.put(cacheUrl, new Response(blob, {
+        headers: {
+          "Content-Type": "audio/mpeg",
+          "Cache-Control": "public, max-age=31536000, immutable"
+        }
+      })).catch(() => {});
+    }
+    return blob;
   };
 
   const getVoiceHtmlAudio = () => {
@@ -1651,8 +1642,20 @@ export default function App() {
           // Both modes use the same existing, non-task startup audio cache.
           // Only rehearsal task audio always requires fresh server authorization.
           const activationTask = isReturnCue ? splitVoiceActivation(nextText) : null;
-          const cachedStartup = activationTask !== null && voiceStartupCachedClipRef.current?.key === getVoiceStartupCacheKey()
+          const key = getVoiceStartupCacheKey();
+          let cachedStartup = activationTask !== null && voiceStartupCachedClipRef.current?.key === key
             ? voiceStartupCachedClipRef.current.blob : null;
+          // On a cold formal activation, fetch the same fixed greeting used by
+          // the standalone test. Task audio still has its own normal authorization.
+          if (activationTask !== null && !cachedStartup?.size && !practiceId && isCoordinatorTimelinePreview) {
+            if (voiceStartupPreloadRef.current?.key === key) {
+              cachedStartup = await voiceStartupPreloadRef.current.promise;
+            }
+            if (!isCurrent()) break;
+            if (!cachedStartup?.size) cachedStartup = await fetchVoiceStartupBlob(key, queueController.signal);
+            if (!isCurrent()) break;
+            voiceStartupCachedClipRef.current = { key, blob: cachedStartup };
+          }
           if (cachedStartup && cachedStartup.size > 0 && activationTask !== null) {
             await playPreloadedVoiceActivation({
               confirmation: cachedStartup, taskText: activationTask,
@@ -1663,8 +1666,8 @@ export default function App() {
               onConfirmationComplete: () => { retryText = activationTask; },
             });
           } else {
-            // Cold activation retains the authorized combined clip; ordinary
-            // reminders retain their existing chime and service-specific auth.
+            // Other roles and cold rehearsal cues retain their authorized
+            // combined clip; ordinary reminders keep their existing chime.
             if (!practiceId && activationTask === null) {
               await playSoftDing();
               await queueWait(360);
@@ -1682,6 +1685,7 @@ export default function App() {
             }
             await playVoiceBlob(blob);
           }
+          if (isCurrent()) setVoiceAssistantMessage("");
           if (isReturnCue && returnCueQueuedTextRef.current === nextText) {
             returnCueQueuedTextRef.current = null;
             returnCueKindRef.current = null;
@@ -1719,6 +1723,11 @@ export default function App() {
             continue;
           }
 
+          if (!practiceId) {
+            setVoiceAssistantMessage(err?.reason === "active_check_in_required"
+              ? "語音尚未取得報到授權，請確認報到狀態。"
+              : "語音尚未播出，請重新開啟語音助理。");
+          }
           if (err?.fallbackToBrowser && retryText) {
             await speakWithBrowserVoiceFallback(retryText, queueController.signal);
             await queueWait(650);
@@ -1763,8 +1772,7 @@ export default function App() {
     }
 
     // 真正人聲由 /api/voice 產生 MP3，前端以版本化 Cache Storage 與 Web Audio 預載播放。
-    // 介面不顯示播報文字，避免耳機提醒變成多餘視覺干擾。
-    setVoiceAssistantMessage("");
+    // Only playback errors are shown; do not duplicate spoken content on screen.
     // Live task announcements have priority over the separate startup clip.
     // Aborting the startup request also prevents a late network response from
     // beginning to play on top of this reminder.
@@ -2358,13 +2366,11 @@ export default function App() {
     // require a check-in for non-admins. Admin role is verified by AuthProvider.
     if (rehearsalMode) return;
     if (!isVoiceEnabled || (!isAdmin && checkinStatus === "not_checked_in")
-      || (!isAdmin && isCurrentServiceVoiceClosed()) || nodes.length === 0
+      || (!isAdmin && isCurrentServiceVoiceClosed()) || scopedFormalReminderNodes.length === 0
       || !personalSettings.voiceReminderEnabled) return;
 
     const leadSeconds = getReminderLeadSeconds(personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds);
-    const currentServiceNodes = nodes
-      .filter(n => n.service_type === currentService)
-      .filter(isNodeForCurrentPerson);
+    const currentServiceNodes = scopedFormalReminderNodes.filter(isNodeForCurrentPerson);
 
     currentServiceNodes.forEach((node) => {
       const settings = getReminderSettings(node);
@@ -2394,6 +2400,9 @@ export default function App() {
     isAdmin,
     checkinStatus,
     nodes,
+    coordinatorTimelineNodes,
+    checkedInService,
+    checkInId,
     currentService,
     personalSettings.role,
     personalSettings.name,
@@ -2481,9 +2490,11 @@ export default function App() {
   }, [leadContextService, session.access_token]);
 
   // Shared timeline previews use a read-only coordinator-validated endpoint.
-  // Personal assignments and live voice reminders still use their existing data source.
+  // Keep the shared timeline current across in-app tabs while checked in.
+  const shouldLoadCoordinatorTimeline = isCoordinatorTimelinePreview
+    && (activeTab === "timeline" || (checkinStatus !== "not_checked_in" && Boolean(checkInId)));
   useEffect(() => {
-    if (!isCoordinatorTimelinePreview || activeTab !== "timeline") return;
+    if (!shouldLoadCoordinatorTimeline) return;
     let disposed = false;
     let fetching = false;
     const refresh = async () => {
@@ -2514,7 +2525,7 @@ export default function App() {
     void refresh();
     const syncTimer = window.setInterval(() => void refresh(), 30000);
     return () => { disposed = true; window.clearInterval(syncTimer); };
-  }, [isCoordinatorTimelinePreview, activeTab, session.access_token]);
+  }, [shouldLoadCoordinatorTimeline, session.access_token]);
 
   const getActiveNodeIdByTime = (candidateNodes: any[] = filteredNodes) => {
     if (candidateNodes.length === 0) return null;
@@ -2537,7 +2548,7 @@ export default function App() {
     return sortedNodes[sortedNodes.length - 1].id;
   };
 
-  const activeNodeId = getActiveNodeIdByTime();
+  const activeNodeId = getActiveNodeIdByTime(scopedFormalReminderNodes);
   const timelineActiveNodeId = showLiveTimeline ? getActiveNodeIdByTime(timelineDisplayNodes) : null;
 
   const triggerVibration = (pattern: number | number[]) => {
@@ -2570,7 +2581,11 @@ export default function App() {
 
   useEffect(() => {
     if (rehearsalMode) { lastTaskBlockIdRef.current = null; setTaskBlockNotice(""); return; }
-    if (!currentTime || !activeNodeId || filteredNodes.length === 0) return;
+    if (!currentTime || !activeNodeId || scopedFormalReminderNodes.length === 0
+      || (isCoordinatorTimelinePreview && isCurrentServiceVoiceClosed())) {
+      if (isCoordinatorTimelinePreview) lastTaskBlockIdRef.current = null;
+      return;
+    }
 
     if (lastTaskBlockIdRef.current === null) {
       lastTaskBlockIdRef.current = activeNodeId;
@@ -2579,7 +2594,7 @@ export default function App() {
 
     if (lastTaskBlockIdRef.current === activeNodeId) return;
 
-    const currentNode = filteredNodes.find((node: any) => node.id === activeNodeId);
+    const currentNode = scopedFormalReminderNodes.find((node: any) => node.id === activeNodeId);
     lastTaskBlockIdRef.current = activeNodeId;
 
     if (!currentNode) return;
@@ -2608,7 +2623,7 @@ export default function App() {
   }, [
     activeNodeId,
     currentTime,
-    filteredNodes.length,
+    scopedFormalReminderNodes.length, currentService, checkedInService, checkInId,
     personalSettings.vibrationReminderEnabled, rehearsalMode
   ]);
 
@@ -3303,11 +3318,11 @@ export default function App() {
     if (rehearsalMode) { announceRehearsalTask("activation", personalSettings.voiceDetailLevel); return; }
     const mayAnnounceTasks = isServiceType(currentService)
       && (isAdmin || (checkinStatus !== "not_checked_in" && !isCurrentServiceVoiceClosed()))
-      && showLiveTimeline && !isLoading;
+      && showLiveTimeline && !isLoading && !formalReminderNodesLoading;
     const now = new Date();
     // Manual activation is an explicit request, not a best-effort return.
     // Scheduled reminders keep their own due time and deduplication.
-    const selected = mayAnnounceTasks ? selectReturnCueTask(filteredNodes, now) : null;
+    const selected = mayAnnounceTasks ? selectReturnCueTask(scopedFormalReminderNodes, now) : null;
 
     // A spoken activation already fulfills any first-entry greeting armed by
     // this check-in. Do not replay it when the user later opens the timeline.
@@ -3530,9 +3545,9 @@ export default function App() {
     // A resumed page can still be loading or have an interrupted AudioContext.
     // Wait for the existing recovery handler to resume it; retry on the
     // one-second clock rather than entering a stuck audio.play() queue.
-    if (isLoading) return;
+    if (isLoading || formalReminderNodesLoading) return;
     if (voiceAudioContextRef.current && voiceAudioContextRef.current.state !== "running") return;
-    if (filteredNodes.length === 0) {
+    if (scopedFormalReminderNodes.length === 0) {
       const isFirstEntry = returnCueTriggerRef.current === "checkin"
         && firstCheckinTimelineIntroServiceRef.current === currentService;
       returnCueTriggerRef.current = null;
@@ -3551,7 +3566,7 @@ export default function App() {
       personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds
     );
     if ((!isAdmin || !isCurrentServiceVoiceClosed()) && isNearFormalVoiceReminder(
-      filteredNodes, now, leadSeconds,
+      scopedFormalReminderNodes, now, leadSeconds,
       personalSettings.reminderPre5Enabled, personalSettings.reminderNowEnabled
     )) {
       // An imminent formal announcement takes priority over the check-in cue.
@@ -3561,7 +3576,7 @@ export default function App() {
       return;
     }
 
-    const selected = selectReturnCueTask(filteredNodes, now);
+    const selected = selectReturnCueTask(scopedFormalReminderNodes, now);
     const trigger = returnCueTriggerRef.current;
     returnCueTriggerRef.current = null;
     setReturnCuePendingAt(null);
@@ -3582,7 +3597,7 @@ export default function App() {
       : taskSpeech, "return");
   }, [
     returnCuePendingAt, activeTab, isVoiceEnabled, isAdmin, isLoading, checkinStatus,
-    currentDate, currentService, checkedInService, showLiveTimeline, filteredNodes.length,
+    currentDate, currentService, checkedInService, showLiveTimeline, scopedFormalReminderNodes.length, formalReminderNodesLoading,
     personalSettings.role, personalSettings.name,
     personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled,
     personalSettings.reminderNowEnabled, personalSettings.reminderLeadMinutes,
@@ -3650,7 +3665,7 @@ export default function App() {
         personalSettings.reminderLeadMinutes, personalSettings.reminderLeadSeconds
       );
       if ((!isAdmin || !isCurrentServiceVoiceClosed()) && isNearFormalVoiceReminder(
-        filteredNodes, now, leadSeconds,
+        scopedFormalReminderNodes, now, leadSeconds,
         personalSettings.reminderPre5Enabled, personalSettings.reminderNowEnabled
       )) {
         setReturnCueRetryText(null);
@@ -3664,7 +3679,7 @@ export default function App() {
   }, [
     returnCueRetryText, activeTab, isVoiceEnabled, isAdmin, checkinStatus,
     rehearsalMode, rehearsalVoiceId, rehearsal.current?.checkedInAt,
-    currentService, checkedInService, showLiveTimeline, filteredNodes.length,
+    currentService, checkedInService, showLiveTimeline, scopedFormalReminderNodes.length, coordinatorTimelineNodes,
     personalSettings.voiceReminderEnabled, personalSettings.reminderPre5Enabled,
     personalSettings.reminderNowEnabled, personalSettings.reminderLeadMinutes,
     personalSettings.reminderLeadSeconds
@@ -7100,6 +7115,12 @@ export default function App() {
           </button>
         )}
       </div>
+      {isVoiceEnabled && isCoordinatorTimelinePreview && coordinatorTimelineError && !coordinatorTimelineLoaded && (
+        <p role="status" className="mt-2 text-[11px] font-semibold text-[#F25D6B]">語音任務資料尚未載入，請確認網路連線。</p>
+      )}
+      {isVoiceEnabled && voiceAssistantMessage && !voiceAudioRecoveryNeeded && !returnCueRetryText && (
+        <p role="status" className="mt-2 text-[11px] font-semibold text-[#F25D6B]">{voiceAssistantMessage}</p>
+      )}
       {isVoiceEnabled && voiceAudioRecoveryNeeded && (
         <p role="status" className="mt-2 text-[11px] font-semibold text-[#F25D6B]">
           裝置可能已暫停語音，請輕觸畫面嘗試恢復；若仍無聲，請重新開啟語音助理並檢查音量。
