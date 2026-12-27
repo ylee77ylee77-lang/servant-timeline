@@ -75,6 +75,6 @@ test("Folder administration is admin-only, root files remain reachable, and virt
   assert.match(component, /if \(!isAdmin \|\| !folderEditor \|\| busy/);
   assert.match(component, /新增資料夾/);
   assert.match(component, /重新命名資料夾/);
-  assert.match(component, /renderMaterialList\(rootFiles\)/);
+  assert.match(component, /<TrainingMaterialList items=\{rootFiles\}/);
   assert.doesNotMatch(component, /全部檔案|重要資料/);
 });

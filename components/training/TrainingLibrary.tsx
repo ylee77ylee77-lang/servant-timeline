@@ -366,28 +366,6 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
               </select>
             </div>;
   }
-  function renderMaterialList(items: TrainingMaterial[]) {
-    return <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
-                {items.map(material => {
-                  const version = sortedTrainingVersions(material.training_material_versions)[0];
-                  const link = version.external_url && trainingLink(version.external_url);
-                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
-                    <button type="button" onClick={() => selectMaterial(material.id)} aria-label={"查看：" + material.title}
-                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
-                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
-                        <FileKindIcon version={version} large={false} />}
-                      <span className="min-w-0 max-w-full space-y-1">
-                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
-                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
-                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
-                      </span>
-                    </button>
-                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
-                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => void openFile(version, "download")} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
-                  </div>;
-                })}
-              </div>;
-  }
   const libraryContent = <div className="mx-auto min-w-0 max-w-3xl space-y-3">
     <div className="sticky top-[env(safe-area-inset-top)] z-10 -mx-4 flex min-h-14 items-center gap-2 border-b border-[#E6EAF0] bg-[#FFF9F3] px-4 py-2">
       {embedded || !atRoot ? <button ref={detailBackRef} type="button" className={buttonClass + " shrink-0"} disabled={busy} onClick={goBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />返回</button> :
@@ -454,13 +432,13 @@ export default function TrainingLibrary({ embedded = false, announcementCard }: 
                 <ChevronRight aria-hidden="true" className="h-5 w-5 shrink-0 text-[#785AA5]" />
               </button>)}
             </div>}
-            {rootFiles.length > 0 && <><h2 className="text-sm font-bold text-[#64645F]">檔案</h2>{renderBrowseControls()}{renderMaterialList(rootFiles)}</>}
+            {rootFiles.length > 0 && <><h2 className="text-sm font-bold text-[#64645F]">檔案</h2>{renderBrowseControls()}<TrainingMaterialList items={rootFiles} viewMode={viewMode} busy={busy} onSelect={selectMaterial} onDownload={version => void openFile(version, "download")} /></>}
             {!folders.length && !rootFiles.length && <p className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">尚無資料。</p>}
           </> : <>
             <p className="text-sm font-medium text-[#64645F]">{visible.length} 份資料</p>
             {renderBrowseControls()}
             {!visible.length ? <div className="rounded-[20px] border border-[#E6EAF0] bg-white p-8 text-center text-sm text-[#64645F]">{query.trim() || year ? "沒有符合的資料。" : "尚無資料。"}</div> :
-              renderMaterialList(visible)}
+              <TrainingMaterialList items={visible} viewMode={viewMode} busy={busy} onSelect={selectMaterial} onDownload={version => void openFile(version, "download")} />}
           </>}
       </>}
       {selected && (() => {
@@ -533,3 +511,33 @@ function FileKindIcon({ version, large }: { version?: TrainingVersion; large: bo
   }[kind];
   return <Icon aria-hidden="true" className={color + (large ? " h-12 w-12 shrink-0" : " h-8 w-8 shrink-0")} />;
 }
+
+function TrainingMaterialList({ items, viewMode, busy, onSelect, onDownload }: {
+  items: TrainingMaterial[];
+  viewMode: TrainingViewMode;
+  busy: boolean;
+  onSelect: (id: string) => void;
+  onDownload: (version: TrainingVersion) => void;
+}) {
+    return <div className={viewMode === "icons" ? "grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4" : "divide-y divide-[#E6EAF0] overflow-hidden rounded-[20px] border border-[#E6EAF0] bg-white"} aria-label={viewMode === "icons" ? "縮圖檢視" : "詳細資訊檢視"}>
+                {items.map(material => {
+                  const version = sortedTrainingVersions(material.training_material_versions)[0];
+                  const link = version.external_url && trainingLink(version.external_url);
+                  return <div key={material.id} className={viewMode === "icons" ? "min-w-0 rounded-[20px] border border-[#E6EAF0] bg-white shadow-sm" : "flex min-w-0 items-center gap-1 p-2.5"}>
+                    <button type="button" onClick={() => onSelect(material.id)} aria-label={"查看：" + material.title}
+                      className={viewMode === "icons" ? "flex h-full min-h-[132px] w-full min-w-0 flex-col items-center justify-start gap-2 rounded-[20px] p-3 text-center" : "flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"}>
+                      {viewMode === "icons" ? <TrainingImageThumbnail key={version.id} version={version} fallback={<FileKindIcon version={version} large />} /> :
+                        <FileKindIcon version={version} large={false} />}
+                      <span className="min-w-0 max-w-full space-y-1">
+                        <span className={"block break-words font-bold " + (viewMode === "icons" ? "line-clamp-2 text-sm" : "line-clamp-2 text-[15px]")}>{material.title}</span>
+                        <span className="block break-words text-xs leading-4 text-[#64645F]">{material.pinned ? "置頂 · " : ""}{trainingFileLabel(version)} · {material.training_date}</span>
+                        {viewMode === "details" && <span className="block break-words text-xs leading-4 text-[#64645F]">{normalizeTrainingCategory(material.category)} · v{version.version} · 更新 {new Date(material.updated_at).toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" })}</span>}
+                      </span>
+                    </button>
+                    {viewMode === "details" && (link ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={"開啟影片：" + material.title} className={buttonClass + " w-11 shrink-0 px-0"}><ExternalLink aria-hidden="true" className="h-4 w-4" /></a> :
+                      <button type="button" disabled={busy || !version.storage_path} aria-label={"下載：" + material.title} onClick={() => onDownload(version)} className={buttonClass + " w-11 shrink-0 px-0"}><Download aria-hidden="true" className="h-4 w-4" /></button>)}
+                  </div>;
+                })}
+              </div>;
+  }
+
