@@ -8,7 +8,7 @@ test("Report page embeds the training library only for authorized leaders after 
   const end = app.indexOf("const renderStationView = () =>", start);
   const checkin = app.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.match(checkin, /\{isCoordinator && <TrainingLibrary key=\{session\.user\.id\} embedded \/>\}/);
+  assert.match(checkin, /\{isCoordinator && <TrainingLibrary key=\{session\.user\.id\} embedded announcementCard=\{<ServiceAnnouncementCard board=\{announcementBoard\} \/>\} \/>\}/);
   assert.ok(checkin.indexOf("進入今日共用流程") < checkin.indexOf("<TrainingLibrary"));
   assert.doesNotMatch(checkin, /href=["']\/training["']/);
   assert.match(checkin, /onClick=\{openCheckedInTimeline\}/);
@@ -26,7 +26,8 @@ test("Check-in stays compact and opens the file library in-place using a modal i
   assert.match(component, /\{expanded && <><div inert=\{!!preview\}>\{libraryContent\}/);
   assert.match(component, /返回報到/);
   assert.doesNotMatch(component, /recentTrainingMaterials|展開全部/);
-  assert.match(component, /服事公告（尚未啟用）/);
+  assert.match(component, /\{announcementCard\}/);
+  assert.doesNotMatch(component, /尚未啟用/);
   assert.match(route, /<TrainingLibrary \/>/);
 });
 

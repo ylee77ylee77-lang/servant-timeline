@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireActiveUser, getAuthErrorResponse } from "@/lib/auth/require-admin";
 import { getSupabaseAdminClient } from "@/lib/supabase/server-admin";
 import { moderateMessage, validMessageBody, type Visibility } from "@/lib/message-board/moderation";
-import { analyzeSemantic, semanticConfig, unavailableReview } from "@/lib/message-board/semantic-moderation";
 import { BOARD_MAX_PAGE_SIZE, BOARD_PAGE_SIZE } from "@/lib/message-board/feed-refresh";
 
 const headers = { "Cache-Control": "private, no-store, max-age=0" };
@@ -30,6 +29,8 @@ function authError(error: unknown) {
 export async function GET(request: NextRequest) {
   try {
     const user = await requireActiveUser(request);
+    // The board is temporarily administrator-only, including direct API access.
+    if (!user.roles.includes("admin")) return dbError("board_forbidden");
     const params = request.nextUrl.searchParams;
     const review = params.get("mode") === "review";
     const summary = params.get("summary") === "1";
@@ -74,6 +75,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const user = await requireActiveUser(request);
+    // The board is temporarily administrator-only, including direct API access.
+    if (!user.roles.includes("admin")) return dbError("board_forbidden");
     if (Number(request.headers.get("content-length") ?? 0) > 12000) return invalid();
     const raw = await request.text();
     if (raw.length > 12000) return invalid();
@@ -91,31 +94,14 @@ export async function POST(request: NextRequest) {
     if (["edit", "approve", "hide"].includes(action) && (typeof expected !== "string" || expected.length > 64 || !Number.isFinite(Date.parse(expected)))) return invalid();
     if (action === "like" && typeof liked !== "boolean") return invalid();
     if (action === "report" && !["inappropriate", "privacy", "harassment", "other"].includes(String(reason))) return invalid();
-    const db = getSupabaseAdminClient();
     let original: string | null = null;
     let moderated = null;
     if (action === "create" || action === "edit") {
       if (!validMessageBody(body)) return invalid();
       original = body;
       moderated = moderateMessage(body);
-      const config = semanticConfig(process.env);
-      // Local matches are already private/masked and queued for review. Never
-      // send those originals to an external provider.
-      if (config && moderated.visibility === "visible") {
-        const { data: gate, error: gateError } = await db.rpc("board_reserve_ai", {
-          p_actor: user.userId, p_action: action, p_post: uuid(id) ? id : null,
-          p_parent: uuid(parentId) ? parentId : null, p_text: body, p_expected: typeof expected === "string" ? expected : null,
-        });
-        if (gateError) return dbError(gateError.message);
-        if (gate === "unchanged") return response({ ok: true });
-        moderated = gate === "reserved"
-          ? await analyzeSemantic(body, config)
-          : gate === "private"
-            ? { publicBody: "", visibility: "hidden", reasons: ["AI 審核：可能含姓名，等待管理員確認"] }
-            : unavailableReview();
-      }
     }
-    const { error } = await db.rpc("board_mutate", {
+    const { error } = await getSupabaseAdminClient().rpc("board_mutate", {
       p_actor: user.userId, p_action: action, p_post: uuid(id) ? id : null, p_parent: uuid(parentId) ? parentId : null,
       p_original: original, p_display: moderated?.publicBody ?? null, p_visibility: moderated?.visibility ?? null,
       p_reasons: moderated?.reasons ?? [], p_liked: typeof liked === "boolean" ? liked : null,
