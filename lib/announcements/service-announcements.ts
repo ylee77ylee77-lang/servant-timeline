@@ -34,3 +34,10 @@ export function announcementValues(draft: AnnouncementDraft) {
   }
   return { title, body, important: draft.important, expires_on };
 }
+
+/** One title per step; outgoing and incoming rows have the same height. */
+export function announcementCarouselFrame(count: number, step: number): { current: number; previous: number | null } | null {
+  if (count < 1) return null;
+  const current = step % count;
+  return { current, previous: count > 1 && step > 0 ? (current + count - 1) % count : null };
+}
